@@ -646,6 +646,10 @@ impl Controller {
         if !settings.enabled || self.shared().is_paused() {
             return false;
         }
+        // The energy plan pauses optional work (a hot or overloaded computer); suggestions wait too.
+        if super::energy::plan(&self.app).pace == nook_core::services::energy::EnergyPace::Paused {
+            return false;
+        }
         if self.off_until_switch.as_deref().is_some_and(|app| app != field.app_id) {
             self.off_until_switch = None;
         }

@@ -277,119 +277,6 @@ impl PickerLayout {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn table_loads() {
-        assert!(ALL.len() > 250);
-        let thumbs = find("👍").unwrap();
-        assert!(thumbs.toneable);
-        assert!(thumbs.shortcodes.contains(&"duim".to_string()));
-        assert!(!find("😂").unwrap().toneable);
-    }
-
-    #[test]
-    fn finds_query_at_word_start() {
-        assert_eq!(query("Hoi :"), Some(String::new()));
-        assert_eq!(query(":lach"), Some("lach".into()));
-        assert_eq!(query("ok :+1"), Some("+1".into()));
-        assert_eq!(query("at 10:30"), None);
-        assert_eq!(query("Note:"), None);
-        assert_eq!(query("Note: x"), None);
-        assert_eq!(query("https://x"), None);
-        assert_eq!(query("plain"), None);
-    }
-
-    #[test]
-    fn searches_dutch_and_english() {
-        assert_eq!(search("joy", 5)[0].character, "😂");
-        assert_eq!(search("lachen", 5)[0].character, "😂");
-        assert_eq!(search("heart", 5)[0].character, "❤️");
-        assert!(search("lach", 5).iter().any(|e| e.character == "😂"));
-        // "art" only matches inside names from three letters.
-        assert!(!search("ar", 36).iter().any(|e| e.character == "❤️"));
-        assert!(search("", 5).is_empty());
-    }
-
-    #[test]
-    fn fits_the_text() {
-        let fit = contextual("Gefeliciteerd met je verjaardag!", 9);
-        assert_eq!(fit[0].character, "🎂");
-        assert!(fit.iter().any(|e| e.character == "🎉"));
-        assert_eq!(contextual("Bedankt voor je hulp", 9)[0].character, "🙏");
-        assert!(contextual("", 9).is_empty());
-    }
-
-    #[test]
-    fn choices_order() {
-        let mut usage = EmojiUsage::default();
-        usage.record("🐢");
-        let list = choices("", &usage, 36, "");
-        assert_eq!(list[0].character, "🐢");
-        assert_eq!(list[1].character, "😂");
-        let list = choices("", &usage, 36, "Fijne verjaardag");
-        assert_eq!(list[0].character, "🎂");
-        let list = choices("cake", &usage, 36, "Fijne verjaardag");
-        assert_eq!(list[0].character, "🎂");
-        assert_eq!(list.len(), list.iter().map(|e| &e.character).collect::<std::collections::BTreeSet<_>>().len());
-    }
-
-    #[test]
-    fn usage_counts_only_emoji() {
-        let mut usage = EmojiUsage::default();
-        for c in ["😂", "👍", "😂"] {
-            usage.record(c);
-        }
-        assert_eq!(usage.recent, vec!["😂", "👍"]);
-        assert_eq!(usage.most_used(), vec!["😂", "👍"]);
-        let json = serde_json::to_string(&usage).unwrap();
-        let back: EmojiUsage = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, usage);
-    }
-
-    #[test]
-    fn skin_tones() {
-        let thumbs = find("👍").unwrap();
-        assert_eq!(render(thumbs, 0), "👍");
-        assert_eq!(render(thumbs, 3), "👍\u{1F3FD}");
-        assert_eq!(render(find("✌️").unwrap(), 1), "✌\u{1F3FB}");
-        assert_eq!(render(find("😂").unwrap(), 3), "😂");
-    }
-
-    #[test]
-    fn picker_keys() {
-        let usage = EmojiUsage::default();
-        let mut picker = Picker::open("", "", &usage).unwrap();
-        assert_eq!(picker.choices.len(), 36);
-        picker.step(1, 1);
-        assert_eq!(picker.selected, 10);
-        picker.step(-20, 0);
-        assert_eq!(picker.selected, 0);
-        picker.step(0, 1);
-        assert_eq!(picker.numbered(3), Some(11));
-        assert_eq!(picker.numbered(0), None);
-        assert!(!picker.return_takes());
-        assert!(picker.retype("he".into(), &usage));
-        assert!(picker.return_takes());
-        assert_eq!(picker.selected, 0);
-        assert!(!picker.retype("zzzzqqq".into(), &usage));
-        assert!(Picker::open("zzzzqqq", "", &usage).is_none());
-    }
-
-    #[test]
-    fn layout_hits() {
-        let layout = PickerLayout::new(36);
-        assert_eq!(layout.rows, 4);
-        assert_eq!(layout.hit(8.0 + 34.0 * 2.5, 8.0 + 34.0 * 1.5, 36), Some(11));
-        assert_eq!(layout.hit(2.0, 2.0, 36), None);
-        assert_eq!(layout.hit(8.0 + 34.0 * 8.5, 8.0 + 1.0, 5), None);
-        assert_eq!(PickerLayout::new(3).rows, 1);
-        assert!(layout.height() > layout.cell * 4.0);
-    }
-}
-
 /// `emoji[*] name [other names…]`; `*` marks emoji that take a skin tone. Most used first (from the Mac).
 const TABLE: &str = "\
 😂 joy laughing_crying lachen lachtranen
@@ -772,3 +659,116 @@ const TOPICS: &[(&str, &[&str])] = &[
     ("🎃", &["halloween"]),
     ("🥂", &["proost", "cheers", "nieuwjaar", "champagne", "toast", "jubileum"]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_loads() {
+        assert!(ALL.len() > 250);
+        let thumbs = find("👍").unwrap();
+        assert!(thumbs.toneable);
+        assert!(thumbs.shortcodes.contains(&"duim".to_string()));
+        assert!(!find("😂").unwrap().toneable);
+    }
+
+    #[test]
+    fn finds_query_at_word_start() {
+        assert_eq!(query("Hoi :"), Some(String::new()));
+        assert_eq!(query(":lach"), Some("lach".into()));
+        assert_eq!(query("ok :+1"), Some("+1".into()));
+        assert_eq!(query("at 10:30"), None);
+        assert_eq!(query("Note:"), None);
+        assert_eq!(query("Note: x"), None);
+        assert_eq!(query("https://x"), None);
+        assert_eq!(query("plain"), None);
+    }
+
+    #[test]
+    fn searches_dutch_and_english() {
+        assert_eq!(search("joy", 5)[0].character, "😂");
+        assert_eq!(search("lachen", 5)[0].character, "😂");
+        assert_eq!(search("heart", 5)[0].character, "❤️");
+        assert!(search("lach", 5).iter().any(|e| e.character == "😂"));
+        // "art" only matches inside names from three letters.
+        assert!(!search("ar", 36).iter().any(|e| e.character == "❤️"));
+        assert!(search("", 5).is_empty());
+    }
+
+    #[test]
+    fn fits_the_text() {
+        let fit = contextual("Gefeliciteerd met je verjaardag!", 9);
+        assert_eq!(fit[0].character, "🎂");
+        assert!(fit.iter().any(|e| e.character == "🎉"));
+        assert_eq!(contextual("Bedankt voor je hulp", 9)[0].character, "🙏");
+        assert!(contextual("", 9).is_empty());
+    }
+
+    #[test]
+    fn choices_order() {
+        let mut usage = EmojiUsage::default();
+        usage.record("🐢");
+        let list = choices("", &usage, 36, "");
+        assert_eq!(list[0].character, "🐢");
+        assert_eq!(list[1].character, "😂");
+        let list = choices("", &usage, 36, "Fijne verjaardag");
+        assert_eq!(list[0].character, "🎂");
+        let list = choices("cake", &usage, 36, "Fijne verjaardag");
+        assert_eq!(list[0].character, "🎂");
+        assert_eq!(list.len(), list.iter().map(|e| &e.character).collect::<std::collections::BTreeSet<_>>().len());
+    }
+
+    #[test]
+    fn usage_counts_only_emoji() {
+        let mut usage = EmojiUsage::default();
+        for c in ["😂", "👍", "😂"] {
+            usage.record(c);
+        }
+        assert_eq!(usage.recent, vec!["😂", "👍"]);
+        assert_eq!(usage.most_used(), vec!["😂", "👍"]);
+        let json = serde_json::to_string(&usage).unwrap();
+        let back: EmojiUsage = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, usage);
+    }
+
+    #[test]
+    fn skin_tones() {
+        let thumbs = find("👍").unwrap();
+        assert_eq!(render(thumbs, 0), "👍");
+        assert_eq!(render(thumbs, 3), "👍\u{1F3FD}");
+        assert_eq!(render(find("✌️").unwrap(), 1), "✌\u{1F3FB}");
+        assert_eq!(render(find("😂").unwrap(), 3), "😂");
+    }
+
+    #[test]
+    fn picker_keys() {
+        let usage = EmojiUsage::default();
+        let mut picker = Picker::open("", "", &usage).unwrap();
+        assert_eq!(picker.choices.len(), 36);
+        picker.step(1, 1);
+        assert_eq!(picker.selected, 10);
+        picker.step(-20, 0);
+        assert_eq!(picker.selected, 0);
+        picker.step(0, 1);
+        assert_eq!(picker.numbered(3), Some(11));
+        assert_eq!(picker.numbered(0), None);
+        assert!(!picker.return_takes());
+        assert!(picker.retype("he".into(), &usage));
+        assert!(picker.return_takes());
+        assert_eq!(picker.selected, 0);
+        assert!(!picker.retype("zzzzqqq".into(), &usage));
+        assert!(Picker::open("zzzzqqq", "", &usage).is_none());
+    }
+
+    #[test]
+    fn layout_hits() {
+        let layout = PickerLayout::new(36);
+        assert_eq!(layout.rows, 4);
+        assert_eq!(layout.hit(8.0 + 34.0 * 2.5, 8.0 + 34.0 * 1.5, 36), Some(11));
+        assert_eq!(layout.hit(2.0, 2.0, 36), None);
+        assert_eq!(layout.hit(8.0 + 34.0 * 8.5, 8.0 + 1.0, 5), None);
+        assert_eq!(PickerLayout::new(3).rows, 1);
+        assert!(layout.height() > layout.cell * 4.0);
+    }
+}

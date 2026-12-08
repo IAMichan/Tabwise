@@ -1,6 +1,11 @@
 # Tabwise
 
-Suggestions as you type, in any Mac app. A model on your Mac reads the sentence you are writing and shows how it goes
+[![macOS](https://github.com/IAMichan/Tabwise/actions/workflows/macos.yml/badge.svg)](https://github.com/IAMichan/Tabwise/actions/workflows/macos.yml)
+[![Windows](https://github.com/IAMichan/Tabwise/actions/workflows/windows.yml/badge.svg)](https://github.com/IAMichan/Tabwise/actions/workflows/windows.yml)
+[![Release](https://img.shields.io/github/v/release/IAMichan/Tabwise?include_prereleases)](https://github.com/IAMichan/Tabwise/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Suggestions as you type, in any Mac app (and on Windows). A model on your Mac reads the sentence you are writing and shows how it goes
 on as gray text at the cursor. **Tab** takes the next word, **⇧Tab** the whole suggestion, and typing what it says keeps
 the rest. By default nothing you type leaves your Mac; a model API or your subscription only runs when you choose one.
 
@@ -106,6 +111,11 @@ or open a window.
 | `Sources/Support` | Texts in five languages (en, nl, de, fr, es), theme and settings components, permissions, storage. |
 | `Tests` | Unit tests for the engine and the texts. |
 | `windows` | The Windows app (Tauri 2): see [windows/README.md](windows/README.md). |
+
+## Contributing
+
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

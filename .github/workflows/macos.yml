@@ -1,0 +1,51 @@
+# Builds and tests the Mac app on every pull request and every push to main that touches it. The tests compile the
+# sources into the test bundle, so no app is launched, no window opens and no key is posted.
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["windows/**", ".github/workflows/windows.yml", "**/*.md"]
+  pull_request:
+    paths-ignore: ["windows/**", ".github/workflows/windows.yml", "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    # The image with Xcode 27: the project is made for it (project.yml, xcodeVersion).
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DERIVED_DATA: ${{ github.workspace }}/.build/DerivedData
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # The Swift packages (MLX, llama.cpp, Hugging Face), cached by project.yml.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.DERIVED_DATA }}/SourcePackages
+          key: packages-${{ hashFiles('project.yml') }}
+
+      - name: Generate the project
+        run: xcodegen
+
+      - name: Build and test
+        run: |
+          xcodebuild test -project Tabwise.xcodeproj -scheme Tabwise -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$DERIVED_DATA" -skipMacroValidation -skipPackagePluginValidation

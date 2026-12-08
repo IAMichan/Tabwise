@@ -1,0 +1,35 @@
+version: 2
+# Every ecosystem checks monthly and groups its version updates into one pull request per month. Security updates are
+# not grouped and arrive as soon as an advisory is published. Version updates wait a week after a release (cooldown).
+# The Swift packages of the Mac app live in project.yml (XcodeGen), which Dependabot cannot read; they are updated by
+# hand.
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: "/windows"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: "/windows"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]

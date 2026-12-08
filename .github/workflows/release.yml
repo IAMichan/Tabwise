@@ -162,11 +162,15 @@ jobs:
 
       - name: Package
         working-directory: ${{ runner.temp }}/dist
+        env:
+          SOURCE: ${{ github.workspace }}
         run: |
-          # The disk image: the app and a link to Applications, to drag it there.
+          # The disk image: the app, a link to Applications to drag it there, and the licenses.
           mkdir dmg
           ditto Tabwise.app dmg/Tabwise.app
           ln -s /Applications dmg/Applications
+          cp "$SOURCE/LICENSE" dmg/LICENSE.txt
+          cp "$SOURCE/THIRD-PARTY-NOTICES.md" dmg/
           hdiutil create -volname "Tabwise $VERSION" -srcfolder dmg -fs HFS+ -format UDZO -ov "Tabwise-$VERSION-macOS.dmg"
           rm -rf dmg
           codesign --force --sign "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN" "Tabwise-$VERSION-macOS.dmg"
@@ -190,11 +194,17 @@ jobs:
           xcrun stapler staple "Tabwise-$VERSION-macOS.dmg"
           xcrun stapler staple Tabwise.app
 
-      - name: Zip and checksums
+      - name: Zip
         working-directory: ${{ runner.temp }}/dist
+        env:
+          SOURCE: ${{ github.workspace }}
         run: |
-          ditto -c -k --keepParent Tabwise.app "Tabwise-$VERSION-macOS.zip"
-          rm -rf Tabwise.app
+          mkdir zip
+          mv Tabwise.app zip/
+          cp "$SOURCE/LICENSE" zip/LICENSE.txt
+          cp "$SOURCE/THIRD-PARTY-NOTICES.md" zip/
+          (cd zip && ditto -c -k --sequesterRsrc . "../Tabwise-$VERSION-macOS.zip")
+          rm -rf zip
           ls -l
 
       - uses: actions/upload-artifact@v4

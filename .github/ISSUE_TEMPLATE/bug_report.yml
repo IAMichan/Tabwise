@@ -1,0 +1,57 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Before you start
+      options:
+        - label: I searched the open and closed issues and this is not a duplicate.
+          required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? Which app did you type in?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS version and device
+      placeholder: macOS 15.5, MacBook Air M2 / Windows 11, ThinkPad X1
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tabwise version or commit
+      placeholder: 0.1.0
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The model that writes the suggestions (a GGUF or MLX model, Ollama, LM Studio, a model API).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or logs
+      description: Leave out API keys, personal data and anything you typed that you do not want to share.
+      render: text

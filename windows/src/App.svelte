@@ -1,0 +1,93 @@
+<script lang="ts">
+  // The Settings window: the pages of autocomplete in a sidebar (General, Apps and sites, Style and context,
+  // Playground, Statistics), the chosen page on the right. The tray icon opens it; closing it only hides it.
+  import { nook } from "./lib/state.svelte";
+  import { APP_LANGUAGES, tr } from "./lib/i18n.svelte";
+  import Ico from "./components/Ico.svelte";
+  import Autocomplete from "./views/Autocomplete.svelte";
+
+  type Part = "general" | "apps" | "style" | "playground" | "stats";
+  const PARTS: Part[] = ["general", "apps", "style", "playground", "stats"];
+  const ICONS: Record<Part, string> = { general: "text-cursor", apps: "layout-grid", style: "type", playground: "text-cursor-input", stats: "trending-up" };
+
+  let part = $state<Part>("general");
+
+  function title(p: Part): string {
+    switch (p) {
+      case "general": return tr("Aanvullen", "Autocomplete");
+      case "apps": return tr("Apps en sites", "Apps and sites");
+      case "style": return tr("Stijl en context", "Style and context");
+      case "playground": return tr("Proefveld", "Playground");
+      case "stats": return tr("Statistieken", "Statistics");
+    }
+  }
+
+  function lead(p: Part): string {
+    switch (p) {
+      case "general": return tr("Zinnen aanvullen terwijl je typt, in elke app, met een model op deze computer.", "Complete sentences as you type, in any app, with a model on this computer.");
+      case "apps": return tr("Waar aanvullen werkt, per app en per website.", "Where autocomplete works, per app and per website.");
+      case "style": return tr("Hoe voorstellen klinken en wat het model over je weet.", "How suggestions sound and what the model knows about you.");
+      case "playground": return tr("Probeer het hier, zonder een andere app.", "Try it here, without another app.");
+      case "stats": return tr("Hoe vaak aanvullen je typwerk bespaarde.", "How often autocomplete saved you typing.");
+    }
+  }
+
+  $effect(() => {
+    nook.start();
+  });
+</script>
+
+{#if nook.settings}
+  <div class="settings">
+    <nav aria-label={tr("Instellingen", "Settings")}>
+      <div class="settings-head"><strong>Nook Autocomplete</strong></div>
+      <div class="pages">
+        <div class="group-rows">
+          {#each PARTS as p (p)}
+            <button class="navrow" class:on={part === p} aria-current={part === p ? "page" : undefined} onclick={() => (part = p)}>
+              <span class="mark"><Ico name={ICONS[p]} size={15} /></span>
+              <span class="label"><span>{title(p)}</span></span>
+            </button>
+          {/each}
+        </div>
+        <label class="language">
+          <span class="heading">{tr("Taal", "Language")}</span>
+          <select value={nook.settings.appLanguage} onchange={(e) => nook.saveSettings({ appLanguage: e.currentTarget.value })}>
+            <option value="">{tr("Zoals het systeem", "Same as the system")}</option>
+            {#each APP_LANGUAGES as l (l.code)}<option value={l.code}>{l.name}</option>{/each}
+          </select>
+        </label>
+      </div>
+    </nav>
+    <div class="main-col">
+      <div class="crumbs" aria-label={tr("Waar je bent", "Where you are")}>
+        <span class="faint">{tr("Instellingen", "Settings")}</span>
+        <span class="chev">›</span>
+        <span class="here">{title(part)}</span>
+      </div>
+      <div class="pane">
+        <div class="page">
+          <header class="intro">
+            <h2>{title(part)}</h2>
+            <p class="lead">{lead(part)}</p>
+          </header>
+          {#key part}<Autocomplete {part} />{/key}
+          {#if part === "general" && nook.info}<p class="faint note version">Nook Autocomplete {nook.info.version}</p>{/if}
+        </div>
+      </div>
+    </div>
+  </div>
+{:else if nook.error}
+  <p class="err note">{nook.error}</p>
+{/if}
+
+<style>
+  .settings { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; min-height: 0; }
+  .main-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .settings-head strong { font: var(--text-emphasis); padding: 0 var(--space-6); }
+  .language { display: flex; flex-direction: column; gap: var(--space-4); margin-top: auto; }
+  .version { margin-top: var(--space-24); }
+  @media (max-width: 640px) {
+    .settings { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  }
+</style>

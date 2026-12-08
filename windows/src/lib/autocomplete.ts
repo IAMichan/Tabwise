@@ -1,11 +1,10 @@
-// Autocomplete Anywhere: the calls behind Settings › Autocomplete and the ghost-text window. Same shapes as the Rust
+// Autocomplete Anywhere: the calls behind the Settings window and the ghost-text window. Same shapes as the Rust
 // structs (serde, camelCase).
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type TriState = "inherit" | "on" | "off";
 export type EscapeAction = "dismiss" | "pauseBriefly" | "offUntilAppSwitch";
-export type EngineChoice = "local" | "brain";
 export type LocalServer = "auto" | "ollama" | "lmstudio";
 
 export interface AppRule {
@@ -31,11 +30,11 @@ export interface AutocompleteSettings {
   punctuationWithWord: boolean;
   escape: EscapeAction;
   delayMilliseconds: number;
-  engine: EngineChoice;
   localServer: LocalServer;
   model: string;
+  ollamaUrl: string;
+  lmstudioUrl: string;
   windowContext: boolean;
-  memoryContext: boolean;
   clipboardContext: boolean;
   learn: boolean;
   learnWithoutSuggestion: boolean;
@@ -52,8 +51,6 @@ export interface AutocompleteSettings {
   acceptWord: string;
   acceptAll: string;
   menuBarCount?: boolean;
-  composerSuggestions?: boolean;
-  composerModel?: string;
 }
 
 export interface WritingSample {
@@ -67,7 +64,6 @@ export interface AutocompleteStatus {
   state: "unsupported" | "off" | "checking" | "ready" | "paused" | "noModel" | "";
   detail: string;
   engine: string;
-  local: boolean;
 }
 
 export interface Day {
@@ -136,69 +132,6 @@ export type GhostEvent =
   | { kind: "text"; text: string; caretHeight: number }
   | { kind: "picker"; choices: EmojiChoice[]; selected: number; query: string; layout: PickerLayout };
 
-export interface ComposerSituation {
-  recipient?: string | null;
-  project?: string | null;
-  lastAnswer?: string | null;
-  hint?: string | null;
-  after?: string | null;
-}
-
-export type ComposerModelChoice =
-  | { kind: "same" }
-  | { kind: "local"; model: string }
-  | { kind: "brain" }
-  | { kind: "api"; provider: string; model: string };
-
-/** Parses `AutocompleteSettings.composerModel` (`ComposerCompletion.Choice` on the Mac). */
-export function parseComposerModelChoice(stored: string | null | undefined): ComposerModelChoice {
-  const raw = stored?.trim() ?? "";
-  if (raw === "brain") return { kind: "brain" };
-  if (raw.startsWith("local:")) {
-    const model = raw.slice(6).trim();
-    if (model) return { kind: "local", model };
-  }
-  if (raw.startsWith("api:")) {
-    const rest = raw.slice(4);
-    const colon = rest.indexOf(":");
-    const provider = (colon >= 0 ? rest.slice(0, colon) : rest).trim();
-    const model = (colon >= 0 ? rest.slice(colon + 1) : "").trim();
-    if (provider) return { kind: "api", provider, model };
-  }
-  return { kind: "same" };
-}
-
-/** Formats a composer model choice back to the stored string. */
-export function formatComposerModelChoice(choice: ComposerModelChoice): string {
-  switch (choice.kind) {
-    case "same":
-      return "";
-    case "local":
-      return `local:${choice.model.trim()}`;
-    case "brain":
-      return "brain";
-    case "api":
-      return `api:${choice.provider.trim()}:${choice.model.trim()}`;
-  }
-}
-
-/** Debounce before requesting a composer completion: local models start quickly, remote APIs wait for a pause. */
-export function composerCompletionDelay(
-  ac: Partial<AutocompleteSettings> | null | undefined,
-  brainLocal: boolean,
-  continuing: boolean,
-): number {
-  const choice = parseComposerModelChoice(ac?.composerModel);
-  const isRemote =
-    (choice.kind === "api" && choice.provider !== "ollama" && choice.provider !== "lmstudio") ||
-    (choice.kind === "brain" && !brainLocal) ||
-    (choice.kind === "same" && ac?.engine === "brain" && !brainLocal);
-  if (isRemote) return continuing ? 250 : 450;
-  if (continuing) return 90;
-  const configured = ac?.delayMilliseconds ?? 120;
-  return Math.max(40, Math.min(400, configured));
-}
-
 export const autocomplete = {
   view: () => invoke<AutocompleteView>("autocomplete_view"),
   pause: (minutes: number | null) => invoke<AutocompleteView>("autocomplete_pause", { minutes }),
@@ -209,11 +142,6 @@ export const autocomplete = {
   models: () => invoke<string[]>("autocomplete_models"),
   playground: (before: string, continuing: boolean) => invoke<PlaygroundResult | null>("autocomplete_playground", { before, continuing }),
   cancelPlayground: () => invoke<void>("autocomplete_playground_cancel"),
-  composer: (before: string, continuing: boolean, situation?: ComposerSituation) =>
-    invoke<PlaygroundResult | null>("autocomplete_composer", { before, continuing, situation: situation ?? null }),
-  cancelComposer: () => invoke<void>("autocomplete_composer_cancel"),
-  warmComposer: (before = "", situation?: ComposerSituation) =>
-    invoke<void>("autocomplete_composer_warm", { before, situation: situation ?? null }),
   emoji: (text: string) => invoke<EmojiChoices | null>("autocomplete_emoji", { text }),
 };
 

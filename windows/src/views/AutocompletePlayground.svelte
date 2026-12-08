@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { tip } from "../../components/ui/tip";
+  import { tip } from "../components/tip";
   // Instellingen › Aanvullen › Testen: een tekstvak om aanvullen te proberen zonder Instellingen te verlaten. Hetzelfde
   // model, dezelfde voorstellen en dezelfde emoji als in andere apps; wat je hier typt wordt niet bewaard en telt niet mee.
-  import { nook } from "../../lib/state.svelte";
-  import { tr } from "../../lib/i18n.svelte";
-  import { autocomplete, nextChunk, type EmojiChoices, type PlaygroundResult } from "../../lib/autocomplete";
+  import { nook } from "../lib/state.svelte";
+  import { tr } from "../lib/i18n.svelte";
+  import { autocomplete, nextChunk, type EmojiChoices, type PlaygroundResult } from "../lib/autocomplete";
 
   const ac = $derived(nook.settings!.autocomplete);
   let text = $state("");
@@ -133,7 +133,7 @@
     bind:this={area}
     bind:value={text}
     rows="5"
-    placeholder={tr("Typ hier een zin en kijk hoe Nook hem aanvult…", "Type a sentence here and see how Nook completes it…")}
+    placeholder={tr("Typ hier een zin en kijk hoe hij wordt aangevuld…", "Type a sentence here and see how it gets completed…")}
     {oninput}
     {onkeydown}
   ></textarea>

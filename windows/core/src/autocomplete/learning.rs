@@ -13,10 +13,9 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::char::canonical_combining_class;
 
 use super::{privacy, stats};
-use crate::brain::memory::text as memory_text;
 use crate::paths;
 use crate::secrets::SecretStore;
-use crate::services::attention;
+use crate::text as memory_text;
 
 /// One sample of text written by the user, with the app it was written in, when, and optional sorted context words.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -229,7 +228,7 @@ impl CompletionPhrases {
         let mut next: HashMap<String, HashMap<String, f64>> = HashMap::new();
         for sample in samples {
             let elapsed = (now - sample.date).num_milliseconds() as f64 / 1000.0;
-            let weight = attention::decay(1.0, elapsed, Self::HALF_LIFE);
+            let weight = crate::decay::decay(1.0, elapsed, Self::HALF_LIFE);
             // Suggestions stay on one line: phrases are learned within a line.
             for line in sample.text.split(['\n', '\r']) {
                 let words: Vec<&str> = line.split_whitespace().collect();

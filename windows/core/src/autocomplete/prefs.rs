@@ -40,23 +40,11 @@ pub enum EscapeAction {
     OffUntilAppSwitch,
 }
 
-/// Which model writes the suggestions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EngineChoice {
-    /// A model on this computer (Ollama or LM Studio). Typed text never leaves the computer.
-    #[default]
-    Local,
-    /// The brain chosen in Settings › Brain, also when that is an external service: typed text then goes there. Only
-    /// when the user picks it explicitly.
-    Brain,
-}
-
 /// Which local server runs the model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LocalServer {
-    /// The brain's server when that is local, otherwise Ollama.
+    /// Ollama when it answers, otherwise LM Studio.
     #[default]
     Auto,
     Ollama,
@@ -115,14 +103,16 @@ pub struct AutocompleteSettings {
     /// Wait this long after the last key before the field is read, in milliseconds.
     pub delay_milliseconds: u64,
 
-    pub engine: EngineChoice,
     pub local_server: LocalServer,
     /// The model on the local server; empty for an automatic choice.
     pub model: String,
+    /// Ollama's address; empty for `OLLAMA_HOST` or `http://localhost:11434`.
+    pub ollama_url: String,
+    /// LM Studio's address; empty for `http://localhost:1234`.
+    pub lmstudio_url: String,
 
     /// The app's name and the window title go into the prompt.
     pub window_context: bool,
-    pub memory_context: bool,
     pub clipboard_context: bool,
     /// Learn from the user's own writing (samples, repeated phrases, spelling habit).
     pub learn: bool,
@@ -153,12 +143,6 @@ pub struct AutocompleteSettings {
     pub accept_all: String,
     /// Show today's completed word count in the tray tooltip (`menuBarCount` on the Mac).
     pub menu_bar_count: bool,
-
-    /// Complete sentences inside Nook's own composers (agents, chats, Nook Chat), even when autocomplete is off in other apps.
-    pub composer_suggestions: bool,
-    /// Model for Nook's own composers (`ComposerCompletion.Choice` on the Mac):
-    /// `""` (same as autocomplete), `"local:<model>"`, `"brain"`, or `"api:<provider>:<model>"`.
-    pub composer_model: String,
 }
 
 impl Default for AutocompleteSettings {
@@ -173,11 +157,11 @@ impl Default for AutocompleteSettings {
             punctuation_with_word: false,
             escape: EscapeAction::Dismiss,
             delay_milliseconds: 40,
-            engine: EngineChoice::Local,
             local_server: LocalServer::Auto,
             model: String::new(),
+            ollama_url: String::new(),
+            lmstudio_url: String::new(),
             window_context: true,
-            memory_context: true,
             clipboard_context: false,
             learn: true,
             learn_without_suggestion: true,
@@ -194,57 +178,6 @@ impl Default for AutocompleteSettings {
             accept_word: "Tab".into(),
             accept_all: "Shift+Tab".into(),
             menu_bar_count: false,
-            composer_suggestions: true,
-            composer_model: String::new(),
-        }
-    }
-}
-
-/// Which model writes inline completions in Nook's own composers (`ComposerCompletion.Choice` on the Mac).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ComposerModelChoice {
-    /// Autocomplete's own model (including automatic selection).
-    SameAsAutocomplete,
-    /// A specific model on the local server (Ollama or LM Studio).
-    Local(String),
-    /// The brain chosen in Settings › Brain.
-    Brain,
-    /// A specific brain API provider and optional model name (empty = provider's default).
-    Api { provider: String, model: String },
-}
-
-impl ComposerModelChoice {
-    /// Parses `""`, `"local:<model>"`, `"brain"`, or `"api:<provider>:<model>"`.
-    pub fn parse(stored: &str) -> Self {
-        let trimmed = stored.trim();
-        if trimmed == "brain" {
-            return Self::Brain;
-        }
-        if let Some(model) = trimmed.strip_prefix("local:") {
-            let model = model.trim();
-            if !model.is_empty() {
-                return Self::Local(model.to_string());
-            }
-        }
-        if let Some(rest) = trimmed.strip_prefix("api:") {
-            let (provider, model) = match rest.split_once(':') {
-                Some((p, m)) => (p.trim(), m.trim()),
-                None => (rest.trim(), ""),
-            };
-            if !provider.is_empty() {
-                return Self::Api { provider: provider.to_string(), model: model.to_string() };
-            }
-        }
-        Self::SameAsAutocomplete
-    }
-
-    /// Serialized form kept in `AutocompleteSettings::composer_model`.
-    pub fn as_stored(&self) -> String {
-        match self {
-            Self::SameAsAutocomplete => String::new(),
-            Self::Local(model) => format!("local:{model}"),
-            Self::Brain => "brain".to_string(),
-            Self::Api { provider, model } => format!("api:{provider}:{model}"),
         }
     }
 }
@@ -443,7 +376,7 @@ mod tests {
     fn defaults_are_off_and_local() {
         let s = AutocompleteSettings::default();
         assert!(!s.enabled);
-        assert_eq!(s.engine, EngineChoice::Local);
+        assert_eq!(s.local_server, LocalServer::Auto);
         assert!(!s.is_enabled_in_app("notepad"));
     }
 
@@ -459,6 +392,10 @@ mod tests {
         assert!(s.app("slack").leave_tab);
         assert!(s.app("slack").learn);
         assert_eq!(s.app("slack").enabled, TriState::Inherit);
+        // Fields of Nook's settings this app does not have (the brain, the composers) are ignored.
+        let nook: AutocompleteSettings =
+            serde_json::from_str(r#"{"engine":"brain","memoryContext":true,"composerModel":"brain","maxWords":5}"#).unwrap();
+        assert_eq!(nook.max_words, 5);
         let s2: AutocompleteSettings = serde_json::from_str(r#"{"learn":false}"#).unwrap();
         assert!(!s2.learn);
         assert!(!s2.personal_hints_dismissed);
@@ -536,38 +473,5 @@ mod tests {
         assert_eq!(KeyChord::parse("Shift"), None);
         assert_eq!(KeyChord::parse("Ctrl+Q"), None);
         assert!(ACCEPT_KEYS.iter().all(|k| KeyChord::parse(k).is_some()));
-    }
-
-    #[test]
-    fn composer_defaults_and_choice_roundtrip() {
-        let s = AutocompleteSettings::default();
-        assert!(s.composer_suggestions);
-        assert!(s.composer_model.is_empty());
-
-        // Old files without composer fields keep composer autocomplete enabled.
-        let loaded: AutocompleteSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
-        assert!(loaded.composer_suggestions);
-        assert!(loaded.composer_model.is_empty());
-
-        assert_eq!(ComposerModelChoice::parse(""), ComposerModelChoice::SameAsAutocomplete);
-        assert_eq!(ComposerModelChoice::parse("local:"), ComposerModelChoice::SameAsAutocomplete);
-        assert_eq!(ComposerModelChoice::parse("local:qwen3:4b"), ComposerModelChoice::Local("qwen3:4b".into()));
-        assert_eq!(ComposerModelChoice::parse("brain"), ComposerModelChoice::Brain);
-        assert_eq!(
-            ComposerModelChoice::parse("api:openai:gpt-4.1-mini"),
-            ComposerModelChoice::Api { provider: "openai".into(), model: "gpt-4.1-mini".into() }
-        );
-        assert_eq!(ComposerModelChoice::parse("api:claude:"), ComposerModelChoice::Api { provider: "claude".into(), model: String::new() });
-        assert_eq!(ComposerModelChoice::parse("api:"), ComposerModelChoice::SameAsAutocomplete);
-
-        for choice in [
-            ComposerModelChoice::SameAsAutocomplete,
-            ComposerModelChoice::Local("gemma3:4b".into()),
-            ComposerModelChoice::Brain,
-            ComposerModelChoice::Api { provider: "openai".into(), model: "gpt-4.1-nano".into() },
-            ComposerModelChoice::Api { provider: "anthropic".into(), model: String::new() },
-        ] {
-            assert_eq!(ComposerModelChoice::parse(&choice.as_stored()), choice);
-        }
     }
 }

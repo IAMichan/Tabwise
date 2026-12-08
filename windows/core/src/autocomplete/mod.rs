@@ -1,6 +1,6 @@
 //! Autocomplete Anywhere: while you type in any app, a local model suggests how your sentence goes on, as gray ghost
-//! text at the cursor. This is the platform-free part, ported from the Foundation-only Swift in
-//! `apps/macos/Services/Autocomplete` (see `docs/AUTOCOMPLETE.md`):
+//! text at the cursor. This is the platform-free part, ported from the Foundation-only Swift of the Mac app
+//! (`Sources/Engine` in this repository; see `docs/AUTOCOMPLETE.md`):
 //!
 //! - [`suggestion`]: making a suggestion from the model's answer, accepting words, typing through.
 //! - [`prompt`]: what the model reads (context fixed per field, sliding window, chat templates, control-token scrub).
@@ -11,7 +11,7 @@
 //! - [`emoji`]: the emoji picker (names in Dutch and English, emoji that fit the text, usage counts) and emoticons.
 //! - [`spelling`]: suggestions in the user's British or American spelling.
 //! - [`learning`]: writing samples, learned phrases and sealed storage on disk.
-//! - [`engine`]: the local server (Ollama, LM Studio) or, when explicitly chosen, the external brain.
+//! - [`engine`]: the local server (Ollama, LM Studio).
 //!
 //! The platform layer (`src-tauri/src/platform`) watches keys, reads the focused field, draws the ghost text and types
 //! accepted words. Writing samples are kept locally and sealed with a key in the credential store.

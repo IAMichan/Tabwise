@@ -1,10 +1,7 @@
-//! The model that writes suggestions. On the Mac that is llama.cpp or MLX in Nook's own process; here it is the local
-//! server the brain already uses (Ollama's `/api/generate` with `raw: true`, or LM Studio's `/v1/completions`), with a
-//! small token budget, greedy sampling and a stop at the end of the line. Each request is a future: dropping it (a new
-//! key) closes the connection, and the server stops writing.
-//!
-//! An external brain (OpenAI-compatible or Anthropic) is only used when the user chose it in Settings › Autocomplete
-//! (`EngineChoice::Brain`): typed text then leaves the computer, so it never happens by default.
+//! The model that writes suggestions. On the Mac that is llama.cpp in the app's own process; here it is a local server
+//! (Ollama's `/api/generate` with `raw: true`, or LM Studio's `/v1/completions`), with a small token budget, greedy
+//! sampling and a stop at the end of the line. Each request is a future: dropping it (a new key) closes the connection,
+//! and the server stops writing. Typed text never leaves the computer: there is no external service to choose.
 //!
 //! When the server returns token probabilities (`logprobs`), the same certainty thresholds as on the Mac apply
 //! ([`ConfidenceGate`]); otherwise only the token limit and the stops end a suggestion.
@@ -17,89 +14,36 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::prefs::{ComposerModelChoice, EngineChoice, LocalServer};
-use super::prompt::{chat_request, is_chat_model, ChatTemplate, CompletionPrompt};
+use super::prefs::{AutocompleteSettings, LocalServer};
+use super::prompt::{is_chat_model, ChatTemplate, CompletionPrompt};
 use super::suggestion::{CompletionOptions, CompletionResult};
-use crate::brain::conversations::ollama_base_url;
-use crate::brain::http::lines;
-use crate::brain::profile::{profile_for_server_model, system_memory_gb};
-use crate::provider::AIProvider;
-use crate::settings::Settings;
-use crate::{nook_err, NookError, Result};
+use crate::http::lines;
+use crate::i18n::{tr, trf};
+use crate::profile::{profile_for_server_model, system_memory_gb};
+use crate::provider::{clean_base_url, AIProvider};
+use crate::{NookError, Result};
 
-/// Where the model for autocomplete comes from, decided from the settings alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Plan {
-    /// A local server; the model is chosen from what it has.
-    Local { server: AIProvider },
-    /// The external brain, chosen explicitly by the user.
-    Remote { provider: AIProvider, model: String },
-    /// This choice cannot autocomplete; the reason for the user.
-    Unsupported(String),
-}
-
-/// The local server autocomplete uses.
-pub fn local_server(settings: &Settings) -> AIProvider {
-    match settings.autocomplete.local_server {
-        LocalServer::Ollama => AIProvider::Ollama,
-        LocalServer::Lmstudio => AIProvider::Lmstudio,
-        LocalServer::Auto if settings.provider == AIProvider::Lmstudio => AIProvider::Lmstudio,
-        LocalServer::Auto => AIProvider::Ollama,
+/// The servers to ask, in order: the one chosen in Settings, or Ollama and then LM Studio.
+pub fn servers(settings: &AutocompleteSettings) -> Vec<AIProvider> {
+    match settings.local_server {
+        LocalServer::Ollama => vec![AIProvider::Ollama],
+        LocalServer::Lmstudio => vec![AIProvider::Lmstudio],
+        LocalServer::Auto => vec![AIProvider::Ollama, AIProvider::Lmstudio],
     }
 }
 
-pub fn plan(settings: &Settings) -> Plan {
-    match settings.autocomplete.engine {
-        EngineChoice::Local => Plan::Local { server: local_server(settings) },
-        EngineChoice::Brain if settings.provider.is_local_server() => Plan::Local { server: settings.provider },
-        EngineChoice::Brain if settings.provider.is_subscription() => Plan::Unsupported(crate::i18n::trf(
-            "{name} als brein kan niet aanvullen. Kies een model op deze computer.",
-            "{name} as the brain cannot autocomplete. Choose a model on this computer.",
-            &[("name", &settings.provider.title())],
-        )),
-        EngineChoice::Brain => Plan::Remote { provider: settings.provider, model: settings.active_model() },
-    }
+/// Ollama's address from `OLLAMA_HOST`, as Ollama itself reads it.
+fn ollama_host() -> Option<String> {
+    std::env::var("OLLAMA_HOST").ok().and_then(|h| clean_base_url(&h))
 }
 
-/// Where the model for Nook's own composers comes from (`ComposerCompleter` on the Mac).
-/// Returns the plan and an optional explicit local model name (`"local:<model>"` or `"api:ollama:<model>"`).
-pub fn plan_for_composer(settings: &Settings) -> (Plan, Option<String>) {
-    match ComposerModelChoice::parse(&settings.autocomplete.composer_model) {
-        ComposerModelChoice::SameAsAutocomplete => (plan(settings), None),
-        ComposerModelChoice::Local(model) => (Plan::Local { server: local_server(settings) }, Some(model)),
-        ComposerModelChoice::Brain => {
-            if settings.provider.is_local_server() {
-                (Plan::Local { server: settings.provider }, None)
-            } else if settings.provider.is_subscription() {
-                (
-                    Plan::Unsupported(crate::i18n::trf(
-                        "{name} als brein kan niet aanvullen. Kies een model op deze computer.",
-                        "{name} as the brain cannot autocomplete. Choose a model on this computer.",
-                        &[("name", &settings.provider.title())],
-                    )),
-                    None,
-                )
-            } else {
-                (Plan::Remote { provider: settings.provider, model: settings.active_model() }, None)
-            }
-        }
-        ComposerModelChoice::Api { provider, model } => match AIProvider::from_id(&provider) {
-            Some(p) if p.is_local_server() => (Plan::Local { server: p }, (!model.is_empty()).then_some(model)),
-            Some(p) if p.is_subscription() => (
-                Plan::Unsupported(crate::i18n::trf(
-                    "{name} als brein kan niet aanvullen. Kies een model op deze computer.",
-                    "{name} as the brain cannot autocomplete. Choose a model on this computer.",
-                    &[("name", &p.title())],
-                )),
-                None,
-            ),
-            Some(p) => {
-                let resolved = if model.is_empty() { p.default_model().to_string() } else { model };
-                (Plan::Remote { provider: p, model: resolved }, None)
-            }
-            None => (plan(settings), None),
-        },
-    }
+/// The server's address: the one in Settings, else (for Ollama) `OLLAMA_HOST`, else the server's default.
+pub fn base_url(settings: &AutocompleteSettings, server: AIProvider) -> String {
+    let chosen = match server {
+        AIProvider::Ollama => clean_base_url(&settings.ollama_url).or_else(ollama_host),
+        AIProvider::Lmstudio => clean_base_url(&settings.lmstudio_url),
+    };
+    chosen.unwrap_or_else(|| server.default_base_url().to_string())
 }
 
 /// A model a local server has.
@@ -111,29 +55,29 @@ pub struct LocalModel {
     pub size: u64,
 }
 
-fn base_url(server: AIProvider) -> String {
-    if server == AIProvider::Ollama {
-        ollama_base_url()
-    } else {
-        server.base_url().trim_end_matches("/v1").to_string()
-    }
-}
-
 fn client(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).timeout(timeout).build().unwrap_or_default()
 }
 
+fn not_running(server: AIProvider) -> NookError {
+    NookError(trf("{name} draait niet.", "{name} is not running.", &[("name", &server.title())]))
+}
+
+fn bad_status(server: AIProvider, status: u16) -> NookError {
+    NookError(trf("{name} gaf status {status}.", "{name} returned status {status}.", &[("name", &server.title()), ("status", &status)]))
+}
+
 /// The models on a local server; an error when it does not answer.
-pub async fn list_local_models(server: AIProvider) -> Result<Vec<LocalModel>> {
-    list_local_models_at(server, &base_url(server)).await
+pub async fn list_local_models(settings: &AutocompleteSettings, server: AIProvider) -> Result<Vec<LocalModel>> {
+    list_local_models_at(server, &base_url(settings, server)).await
 }
 
 pub async fn list_local_models_at(server: AIProvider, base: &str) -> Result<Vec<LocalModel>> {
     let client = client(Duration::from_secs(5));
     let url = if server == AIProvider::Ollama { format!("{base}/api/tags") } else { format!("{base}/v1/models") };
-    let response = client.get(url).send().await.map_err(|_| nook_err!("{} draait niet.", server.title()))?;
+    let response = client.get(url).send().await.map_err(|_| not_running(server))?;
     if !response.status().is_success() {
-        return Err(nook_err!("{} gaf status {}.", server.title(), response.status().as_u16()));
+        return Err(bad_status(server, response.status().as_u16()));
     }
     let object: Value = response.json().await.unwrap_or_default();
     let list = object.get("models").or_else(|| object.get("data")).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -161,18 +105,11 @@ fn rank(model: &LocalModel) -> (u8, u64) {
     (group, if model.size == 0 { u64::MAX } else { model.size })
 }
 
-/// The model to use on `server`: the one chosen in Settings › Autocomplete, the brain's own when it runs there, or the
-/// most suitable one it has.
-pub fn choose_model(settings: &Settings, server: AIProvider, models: &[LocalModel]) -> Option<String> {
-    let chosen = settings.autocomplete.model.trim();
+/// The model to use: the one chosen in Settings, or the most suitable one the server has.
+pub fn choose_model(settings: &AutocompleteSettings, models: &[LocalModel]) -> Option<String> {
+    let chosen = settings.model.trim();
     if !chosen.is_empty() {
         return Some(chosen.to_string());
-    }
-    if settings.provider == server {
-        let brain = settings.active_model();
-        if models.iter().any(|m| m.name == brain || m.name == format!("{brain}:latest")) {
-            return Some(brain);
-        }
     }
     models.iter().min_by_key(|m| rank(m)).map(|m| m.name.clone())
 }
@@ -183,8 +120,6 @@ pub fn choose_model(settings: &Settings, server: AIProvider, models: &[LocalMode
 pub enum Backend {
     Ollama,
     LmStudio,
-    OpenAi,
-    Anthropic,
 }
 
 /// The model a request goes to.
@@ -194,33 +129,20 @@ pub struct EngineTarget {
     pub provider: AIProvider,
     pub base_url: String,
     pub model: String,
-    pub key: Option<String>,
-    /// Ollama: the same context as the brain uses for this model, so switching between chat and autocomplete never
-    /// makes Ollama load the model again.
+    /// Ollama: the same context as Nook's brain uses for this model, so switching between Nook's chat and
+    /// autocomplete never makes Ollama load the model again.
     pub num_ctx: u32,
 }
 
 impl EngineTarget {
-    pub fn local(server: AIProvider, model: &str) -> Self {
+    pub fn local(server: AIProvider, model: &str, base_url: &str) -> Self {
         let memory = system_memory_gb().unwrap_or(16);
         Self {
             backend: if server == AIProvider::Lmstudio { Backend::LmStudio } else { Backend::Ollama },
             provider: server,
-            base_url: base_url(server),
+            base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
-            key: None,
             num_ctx: profile_for_server_model(model).roomier(memory).context_tokens,
-        }
-    }
-
-    pub fn remote(provider: AIProvider, model: &str, key: Option<String>) -> Self {
-        Self {
-            backend: if provider == AIProvider::Claude { Backend::Anthropic } else { Backend::OpenAi },
-            provider,
-            base_url: provider.base_url().to_string(),
-            model: model.to_string(),
-            key,
-            num_ctx: 0,
         }
     }
 
@@ -229,15 +151,9 @@ impl EngineTarget {
         self
     }
 
-    /// Typed text stays on this computer.
-    pub fn is_local(&self) -> bool {
-        matches!(self.backend, Backend::Ollama | Backend::LmStudio)
-    }
-
     /// "Ollama · qwen3:4b".
     pub fn label(&self) -> String {
-        let title = self.provider.title().split(" (").next().unwrap_or(self.provider.title()).to_string();
-        format!("{title} · {}", self.model)
+        format!("{} · {}", self.provider.title(), self.model)
     }
 }
 
@@ -396,18 +312,13 @@ impl Engine {
                     ChatTemplate::Document
                 }
             }
-            Backend::OpenAi | Backend::Anthropic => ChatTemplate::Document,
         };
         self.templates.lock().unwrap_or_else(|e| e.into_inner()).insert(self.target.model.clone(), template);
         template
     }
 
-    /// Loads a local model into memory and prefills its KV cache for `prompt` (e.g. when a composer takes focus or
-    /// right after sending a message). Remote APIs return immediately without sending a request.
+    /// Loads the model into memory and prefills its KV cache for `prompt`, so the first suggestion comes quickly.
     pub async fn warm(&self, prompt: &CompletionPrompt) -> Result<()> {
-        if !self.target.is_local() {
-            return Ok(());
-        }
         let template = self.template().await;
         let raw_prompt = template.render(prompt);
         let server = self.target.provider;
@@ -438,12 +349,10 @@ impl Engine {
                     "temperature": 0.0,
                 }),
             ),
-            Backend::OpenAi | Backend::Anthropic => return Ok(()),
         };
-        let response = request.json(&body).send().await.map_err(|_| nook_err!("{} draait niet.", server.title()))?;
+        let response = request.json(&body).send().await.map_err(|_| not_running(server))?;
         if !response.status().is_success() {
-            let status = response.status().as_u16();
-            return Err(nook_err!("{} gaf status {status}.", server.title()));
+            return Err(bad_status(server, response.status().as_u16()));
         }
         Ok(())
     }
@@ -451,10 +360,7 @@ impl Engine {
     /// Continues the text of `prompt`. `Ok` with `result: None` when the model was not sure enough.
     pub async fn complete(&self, prompt: &CompletionPrompt, options: &CompletionOptions) -> Result<EngineOutput> {
         let start = Instant::now();
-        let mut output = match self.target.backend {
-            Backend::Ollama | Backend::LmStudio => self.complete_local(prompt, options).await?,
-            Backend::OpenAi | Backend::Anthropic => self.complete_remote(prompt, options).await?,
-        };
+        let mut output = self.complete_local(prompt, options).await?;
         output.milliseconds = start.elapsed().as_millis() as u64;
         Ok(output)
     }
@@ -485,7 +391,7 @@ impl Engine {
                     },
                 }),
             ),
-            _ => (
+            Backend::LmStudio => (
                 self.client.post(format!("{}/v1/completions", self.target.base_url)),
                 json!({
                     "model": self.target.model,
@@ -498,12 +404,12 @@ impl Engine {
                 }),
             ),
         };
-        let response = request.json(&body).send().await.map_err(|_| nook_err!("{} draait niet.", server.title()))?;
+        let response = request.json(&body).send().await.map_err(|_| not_running(server))?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let object: Value = response.json().await.unwrap_or_default();
             let message = object.pointer("/error/message").or_else(|| object.get("error")).and_then(Value::as_str).unwrap_or("");
-            return Err(nook_err!("{} gaf status {status}. {message}", server.title()));
+            return Err(NookError(format!("{} {message}", bad_status(server, status)).trim().to_string()));
         }
         let mut stream = Box::pin(lines(response.bytes_stream().map(|r| r.map_err(|e| NookError(e.to_string())))));
         while let Some(line) = stream.next().await {
@@ -518,8 +424,9 @@ impl Engine {
             }
             let Ok(object) = serde_json::from_str::<Value>(data) else { continue };
             if let Some(error) = object.get("error") {
-                let message = error.get("message").and_then(Value::as_str).or(error.as_str()).unwrap_or("onbekende fout");
-                return Err(nook_err!("{}: {message}", server.title()));
+                let message =
+                    error.get("message").and_then(Value::as_str).or(error.as_str()).unwrap_or(tr("onbekende fout", "unknown error"));
+                return Err(NookError(format!("{}: {message}", server.title())));
             }
             if self.target.backend == Backend::Ollama {
                 let text = object.get("response").and_then(Value::as_str).unwrap_or("");
@@ -545,118 +452,21 @@ impl Engine {
         let confidence = collector.logprobs;
         Ok(EngineOutput { result: collector.result(&gate), raw, confidence, milliseconds: 0, prompt: raw_prompt })
     }
-
-    /// An external brain, which only gets a chat request: it answers with the words that come next.
-    async fn complete_remote(&self, prompt: &CompletionPrompt, options: &CompletionOptions) -> Result<EngineOutput> {
-        let key = self.target.key.clone().filter(|k| !k.is_empty());
-        if self.target.provider.needs_key() && key.is_none() {
-            return Err(nook_err!("Er is nog geen sleutel voor {}.", self.target.provider.title()));
-        }
-        let system = format!(
-            "You are an autocomplete engine. Reply with only the words that come right after the user's text, at most {} words, \
-on the same line. Start with a space when the next word is a new word. No quotes, no explanation, never repeat the text.",
-            options.max_words
-        );
-        let user = format!("{}\n\nThe text so far, to be continued right where it stops:\n{}", chat_request(&prompt.context), prompt.text);
-        let shown_prompt = format!("{system}\n\n{user}");
-        let (text, truncated) = if self.target.backend == Backend::Anthropic {
-            let body = json!({
-                "model": self.target.model,
-                "max_tokens": options.max_tokens,
-                "system": system,
-                "messages": [{"role": "user", "content": user}],
-            });
-            let object = self.post(&format!("{}/messages", self.target.base_url), &body, true, key.as_deref()).await?;
-            let text = object.pointer("/content/0/text").and_then(Value::as_str).unwrap_or("").to_string();
-            (text, object.get("stop_reason").and_then(Value::as_str) == Some("max_tokens"))
-        } else {
-            let body = json!({
-                "model": self.target.model,
-                "max_tokens": options.max_tokens,
-                "temperature": 0.2,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            });
-            let object = self.post(&format!("{}/chat/completions", self.target.base_url), &body, false, key.as_deref()).await?;
-            let text = object.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_string();
-            (text, object.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("length"))
-        };
-        let continuation = strip_echo(&text, &prompt.text);
-        Ok(EngineOutput {
-            result: Some(CompletionResult { text: continuation, truncated, unfinished: false }),
-            raw: text,
-            confidence: false,
-            milliseconds: 0,
-            prompt: shown_prompt,
-        })
-    }
-
-    async fn post(&self, url: &str, body: &Value, anthropic: bool, key: Option<&str>) -> Result<Value> {
-        let mut request = self.client.post(url).json(body);
-        if anthropic {
-            request = request.header("x-api-key", key.unwrap_or_default()).header("anthropic-version", "2023-06-01");
-        } else if let Some(key) = key {
-            request = request.bearer_auth(key);
-        }
-        let title = self.target.provider.title();
-        let response = request.send().await.map_err(|_| nook_err!("Kan {title} niet bereiken."))?;
-        let status = response.status().as_u16();
-        let object: Value = response.json().await.unwrap_or_default();
-        if !(200..300).contains(&status) {
-            let message = object.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
-            return Err(nook_err!("{title} gaf status {status}. {message}"));
-        }
-        Ok(object)
-    }
-}
-
-/// A chat model sometimes repeats the text before going on, or wraps its answer in quotes: only the continuation stays.
-pub fn strip_echo(answer: &str, text: &str) -> String {
-    let mut answer = answer.lines().next().unwrap_or("").to_string();
-    for quote in ['"', '“', '”'] {
-        if answer.trim_start().starts_with(quote) && answer.trim_end().ends_with(quote) && answer.trim().chars().count() > 1 {
-            answer = answer.trim().trim_matches(quote).to_string();
-        }
-    }
-    let trimmed_text = text.trim_end();
-    if !trimmed_text.is_empty() {
-        if let Some(rest) = answer.strip_prefix(trimmed_text) {
-            return rest.to_string();
-        }
-        // The answer repeats the last few words of the text.
-        let words: Vec<&str> = trimmed_text.split_whitespace().collect();
-        for count in (2..=4).rev() {
-            let tail = words[words.len().saturating_sub(count)..].join(" ");
-            if tail.chars().count() < 8 {
-                continue;
-            }
-            if let Some(rest) = answer.trim_start().strip_prefix(&tail) {
-                return rest.to_string();
-            }
-        }
-    }
-    answer
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::autocomplete::prefs::AutocompleteSettings;
-
-    fn settings(provider: AIProvider, engine: EngineChoice) -> Settings {
-        Settings { provider, autocomplete: AutocompleteSettings { engine, ..Default::default() }, ..Default::default() }
-    }
 
     #[test]
-    fn plans_local_first() {
-        assert_eq!(plan(&settings(AIProvider::Claude, EngineChoice::Local)), Plan::Local { server: AIProvider::Ollama });
-        assert_eq!(plan(&settings(AIProvider::Lmstudio, EngineChoice::Local)), Plan::Local { server: AIProvider::Lmstudio });
-        assert_eq!(plan(&settings(AIProvider::Ollama, EngineChoice::Brain)), Plan::Local { server: AIProvider::Ollama });
-        assert!(matches!(plan(&settings(AIProvider::Openai, EngineChoice::Brain)), Plan::Remote { provider: AIProvider::Openai, .. }));
-        assert!(matches!(plan(&settings(AIProvider::ClaudeCode, EngineChoice::Brain)), Plan::Unsupported(_)));
-        assert!(matches!(plan(&settings(AIProvider::CodexCli, EngineChoice::Brain)), Plan::Unsupported(_)));
-        let mut s = settings(AIProvider::Ollama, EngineChoice::Local);
-        s.autocomplete.local_server = LocalServer::Lmstudio;
-        assert_eq!(local_server(&s), AIProvider::Lmstudio);
+    fn chooses_servers_and_addresses() {
+        let mut s = AutocompleteSettings::default();
+        assert_eq!(servers(&s), vec![AIProvider::Ollama, AIProvider::Lmstudio]);
+        s.local_server = LocalServer::Lmstudio;
+        assert_eq!(servers(&s), vec![AIProvider::Lmstudio]);
+        assert_eq!(base_url(&s, AIProvider::Lmstudio), "http://localhost:1234");
+        s.ollama_url = "pc.local:11434/".into();
+        assert_eq!(base_url(&s, AIProvider::Ollama), "http://pc.local:11434");
     }
 
     #[test]
@@ -667,14 +477,11 @@ mod tests {
             LocalModel { name: "qwen3:1.7b".into(), size: 1_400 },
             LocalModel { name: "llama3.2:3b-text".into(), size: 900 },
         ];
-        let mut s = settings(AIProvider::Claude, EngineChoice::Local);
-        assert_eq!(choose_model(&s, AIProvider::Ollama, &models).as_deref(), Some("qwen3:1.7b"));
-        s.provider = AIProvider::Ollama;
-        s.set_provider_model("gemma3:4b");
-        assert_eq!(choose_model(&s, AIProvider::Ollama, &models).as_deref(), Some("gemma3:4b"));
-        s.autocomplete.model = "llama3.2:3b-text".into();
-        assert_eq!(choose_model(&s, AIProvider::Ollama, &models).as_deref(), Some("llama3.2:3b-text"));
-        assert_eq!(choose_model(&settings(AIProvider::Claude, EngineChoice::Local), AIProvider::Ollama, &[]), None);
+        let mut s = AutocompleteSettings::default();
+        assert_eq!(choose_model(&s, &models).as_deref(), Some("qwen3:1.7b"));
+        s.model = "llama3.2:3b-text".into();
+        assert_eq!(choose_model(&s, &models).as_deref(), Some("llama3.2:3b-text"));
+        assert_eq!(choose_model(&AutocompleteSettings::default(), &[]), None);
     }
 
     #[test]
@@ -715,22 +522,12 @@ mod tests {
     }
 
     #[test]
-    fn strips_echoes() {
-        assert_eq!(strip_echo("Dear Tom, thanks for", "Dear Tom,"), " thanks for");
-        assert_eq!(strip_echo("\" for your mail\"", "Thanks"), " for your mail");
-        assert_eq!(strip_echo("call you tomorrow\nmore", "I will"), "call you tomorrow");
-        assert_eq!(strip_echo("meeting on Monday at noon", "We have a meeting on Monday"), " at noon");
-    }
-
-    #[test]
     fn targets() {
-        let t = EngineTarget::local(AIProvider::Ollama, "qwen3:4b");
-        assert!(t.is_local());
+        let t = EngineTarget::local(AIProvider::Ollama, "qwen3:4b", "http://localhost:11434/");
         assert_eq!(t.label(), "Ollama · qwen3:4b");
+        assert_eq!(t.base_url, "http://localhost:11434");
         assert!(t.num_ctx >= 4096);
-        let r = EngineTarget::remote(AIProvider::Claude, "claude-haiku-5-5", None);
-        assert_eq!(r.backend, Backend::Anthropic);
-        assert!(!r.is_local());
+        assert_eq!(EngineTarget::local(AIProvider::Lmstudio, "gemma-3-4b-pt", "x").backend, Backend::LmStudio);
     }
 
     /// A small server answering requests by path, to test the streams for real.
@@ -763,7 +560,7 @@ mod tests {
 {\"response\":\" later\",\"logprobs\":[{\"token\":\" later\",\"logprob\":-6.0}]}\n\
 {\"response\":\"\",\"done\":true,\"done_reason\":\"stop\"}\n";
         let base = serve(vec![("/api/show", "{\"template\":\"<|im_start|>user\"}"), ("/api/generate", generate)]).await;
-        let engine = Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen2.5:3b-instruct").with_base_url(&base));
+        let engine = Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen2.5:3b-instruct", &base));
         let prompt = CompletionPrompt { context: String::new(), text: "I will".into() };
         let output = engine.complete(&prompt, &CompletionOptions::new(8, 0.5)).await.unwrap();
         assert!(output.confidence);
@@ -775,7 +572,7 @@ mod tests {
     async fn ollama_without_logprobs_and_base_model() {
         let generate = "{\"response\":\" see you\"}\n{\"response\":\" tomor\",\"done\":true,\"done_reason\":\"length\"}\n";
         let base = serve(vec![("/api/show", "{\"template\":\"{{ .Prompt }}\"}"), ("/api/generate", generate)]).await;
-        let engine = Engine::new(EngineTarget::local(AIProvider::Ollama, "llama3.2:3b-text").with_base_url(&base));
+        let engine = Engine::new(EngineTarget::local(AIProvider::Ollama, "llama3.2:3b-text", &base));
         let prompt = CompletionPrompt { context: "About the author:\nAnna".into(), text: "I will".into() };
         let output = engine.complete(&prompt, &CompletionOptions::new(8, 0.5)).await.unwrap();
         assert!(!output.confidence);
@@ -790,23 +587,10 @@ mod tests {
         let sse = "data: {\"choices\":[{\"text\":\" see\",\"logprobs\":{\"tokens\":[\" see\"],\"token_logprobs\":[-0.1]},\"finish_reason\":null}]}\n\n\
 data: {\"choices\":[{\"text\":\" you\",\"logprobs\":null,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         let base = serve(vec![("/v1/completions", sse)]).await;
-        let engine = Engine::new(EngineTarget::local(AIProvider::Lmstudio, "gemma-3-4b-pt").with_base_url(&base));
+        let engine = Engine::new(EngineTarget::local(AIProvider::Lmstudio, "gemma-3-4b-pt", &base));
         let prompt = CompletionPrompt { context: String::new(), text: "I will".into() };
         let output = engine.complete(&prompt, &CompletionOptions::new(8, 0.5)).await.unwrap();
         assert_eq!(output.result.unwrap().text, " see you");
-    }
-
-    #[tokio::test]
-    async fn remote_chat_answer() {
-        let answer = "{\"choices\":[{\"message\":{\"content\":\"I will see you\"},\"finish_reason\":\"stop\"}]}";
-        let base = serve(vec![("/chat/completions", answer)]).await;
-        let engine = Engine::new(EngineTarget::remote(AIProvider::Openai, "gpt-4.1-mini", Some("k".into())).with_base_url(&base));
-        let prompt = CompletionPrompt { context: String::new(), text: "I will".into() };
-        let output = engine.complete(&prompt, &CompletionOptions::new(8, 0.5)).await.unwrap();
-        assert_eq!(output.result.unwrap().text, " see you");
-        // Without a key nothing is sent.
-        let engine = Engine::new(EngineTarget::remote(AIProvider::Openai, "gpt-4.1-mini", None).with_base_url(&base));
-        assert!(engine.complete(&prompt, &CompletionOptions::new(8, 0.5)).await.is_err());
     }
 
     #[tokio::test]
@@ -818,47 +602,23 @@ data: {\"choices\":[{\"text\":\" you\",\"logprobs\":null,\"finish_reason\":\"sto
         assert!(list_local_models_at(AIProvider::Ollama, "http://127.0.0.1:9").await.is_err());
     }
 
-    #[test]
-    fn plans_composer_model_choices() {
-        let mut s = settings(AIProvider::Openai, EngineChoice::Local);
-        assert_eq!(plan_for_composer(&s), (Plan::Local { server: AIProvider::Ollama }, None));
-
-        s.autocomplete.composer_model = "local:qwen3:4b".into();
-        assert_eq!(plan_for_composer(&s), (Plan::Local { server: AIProvider::Ollama }, Some("qwen3:4b".into())));
-
-        s.autocomplete.composer_model = "brain".into();
-        assert!(matches!(plan_for_composer(&s), (Plan::Remote { provider: AIProvider::Openai, .. }, None)));
-
-        s.provider = AIProvider::ClaudeCode;
-        assert!(matches!(plan_for_composer(&s), (Plan::Unsupported(_), None)));
-
-        s.autocomplete.composer_model = "api:claude:claude-haiku-4-5".into();
-        assert_eq!(plan_for_composer(&s), (Plan::Remote { provider: AIProvider::Claude, model: "claude-haiku-4-5".into() }, None));
-
-        s.autocomplete.composer_model = "api:lmstudio:gemma-3-4b".into();
-        assert_eq!(plan_for_composer(&s), (Plan::Local { server: AIProvider::Lmstudio }, Some("gemma-3-4b".into())));
-
-        s.autocomplete.composer_model = "api:unknown:foo".into();
-        assert_eq!(plan_for_composer(&s), (Plan::Local { server: AIProvider::Ollama }, None));
-    }
-
     #[tokio::test]
-    async fn warm_prefills_local_and_skips_remote() {
+    async fn warm_prefills() {
         let prompt = CompletionPrompt { context: "Message to Claude".into(), text: String::new() };
 
-        // Remote targets never touch the network.
-        let remote = Engine::new(EngineTarget::remote(AIProvider::Openai, "gpt-4.1-mini", None).with_base_url("http://127.0.0.1:9"));
-        assert!(remote.warm(&prompt).await.is_ok());
+        // Nothing listening: an error, not a hang.
+        let missing = Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen3:4b", "http://127.0.0.1:9"));
+        assert!(missing.warm(&prompt).await.is_err());
 
         // Ollama local warm hits /api/show + /api/generate.
         let ollama_base =
             serve(vec![("/api/show", "{\"template\":\"<|im_start|>user\"}"), ("/api/generate", "{\"response\":\"\",\"done\":true}")]).await;
-        let ollama = Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen3:4b").with_base_url(&ollama_base));
+        let ollama = Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen3:4b", &ollama_base));
         assert!(ollama.warm(&prompt).await.is_ok());
 
         // LM Studio local warm hits /v1/completions.
         let lms_base = serve(vec![("/v1/completions", "{\"choices\":[{\"text\":\"\"}]}")]).await;
-        let lms = Engine::new(EngineTarget::local(AIProvider::Lmstudio, "gemma-3-4b-pt").with_base_url(&lms_base));
+        let lms = Engine::new(EngineTarget::local(AIProvider::Lmstudio, "gemma-3-4b-pt", &lms_base));
         assert!(lms.warm(&prompt).await.is_ok());
     }
 }

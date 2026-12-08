@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use nook_core::platform::{FieldSkip, FocusedField, InputEvent, ScreenRect, TextInput};
-use nook_core::services::autocomplete::prefs::{ChordKey, KeyChord};
+use autocomplete_core::autocomplete::prefs::{ChordKey, KeyChord};
+use autocomplete_core::i18n::{tr, trf};
+use autocomplete_core::platform::{FieldSkip, FocusedField, InputEvent, ScreenRect, TextInput};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -41,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::screen::{com, display_name, exe_path, title};
 
-/// `dwExtraInfo` on the key events Nook sends itself, so the hook lets them through without reporting them.
+/// `dwExtraInfo` on the key events the app sends itself, so the hook lets them through without reporting them.
 const MARKER: usize = 0x4E4F_4F4B; // "NOOK"
 
 /// Characters of text before the cursor that are read.
@@ -102,7 +103,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
     if code == HC_ACTION as i32 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let injected = info.flags.0 & LLKHF_INJECTED.0 != 0;
-        // Nook's own typing: through, unreported.
+        // The app's own typing: through, unreported.
         if !(injected && info.dwExtraInfo == MARKER) {
             let message = wparam.0 as u32;
             let vk = info.vkCode;
@@ -258,7 +259,7 @@ fn token_elevated(process: HANDLE) -> Option<bool> {
     }
 }
 
-/// Whether the app runs with more rights than Nook: Windows then blocks reading it and typing into it.
+/// Whether the app runs with more rights than this one: Windows then blocks reading it and typing into it.
 fn more_rights_than_us(pid: u32) -> bool {
     let ours = token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false);
     if ours {
@@ -346,7 +347,7 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// `delete` Backspaces, then `text` as Unicode key events, in one `SendInput`, all marked as Nook's own.
+/// `delete` Backspaces, then `text` as Unicode key events, in one `SendInput`, all marked as the app's own.
 fn send_keys(delete: usize, text: &str) -> Result<(), String> {
     let mut inputs: Vec<INPUT> = Vec::new();
     for _ in 0..delete {
@@ -364,7 +365,11 @@ fn send_keys(delete: usize, text: &str) -> Result<(), String> {
     if sent as usize == inputs.len() {
         Ok(())
     } else {
-        Err("Windows liet Nook niet typen (een app met meer rechten heeft de focus).".into())
+        Err(tr(
+            "Windows liet Nook Autocomplete niet typen (een app met meer rechten heeft de focus).",
+            "Windows did not let Nook Autocomplete type (an app with more rights has the focus).",
+        )
+        .into())
     }
 }
 
@@ -500,7 +505,11 @@ impl TextInput for WindowsTextInput {
                 let keyboard: HHOOK = match keyboard {
                     Ok(hook) => hook,
                     Err(e) => {
-                        let _ = tx.send(Err(format!("Windows liet Nook de toetsen niet volgen: {e}")));
+                        let _ = tx.send(Err(trf(
+                            "Windows liet Nook Autocomplete de toetsen niet volgen: {error}",
+                            "Windows did not let Nook Autocomplete follow the keys: {error}",
+                            &[("error", &e)],
+                        )));
                         return;
                     }
                 };
@@ -566,7 +575,7 @@ impl TextInput for WindowsTextInput {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let extra = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize;
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | extra);
-            // Screenshots and Nook's own screen reading do not see the ghost text.
+            // Screenshots and screen readers that capture the screen do not see the ghost text.
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
     }

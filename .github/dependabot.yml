@@ -23,6 +23,10 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    ignore:
+      # The `windows` crate changes its API between versions (0.62 to 0.101 dropped `Display` for BSTR) and the code
+      # that uses it reads other apps' text fields: update it by hand, and try it on a Windows PC before a release.
+      - dependency-name: "windows"
 
   - package-ecosystem: npm
     directory: "/windows"
@@ -33,3 +37,7 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # svelte-check 4 accepts TypeScript 5 and 6 only. Lift this once svelte-check accepts 7.
+      - dependency-name: "typescript"
+        versions: [">=7.0.0"]

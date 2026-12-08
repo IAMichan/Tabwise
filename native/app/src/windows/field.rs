@@ -377,10 +377,25 @@ pub fn read() -> Result<Read, Skip> {
         } else {
             return Err(Skip::NoField);
         }
-        // Normalise line ends: Word and Outlook use "\r", others "\r\n".
-        result.field.before = result.field.before.replace("\r\n", "\n").replace('\r', "\n");
+        result.field.before = normalize(&result.field.before);
+        result.field.after = normalize(&result.field.after);
         Ok(result)
     }
+}
+
+/// The same text the same way from every app: Word and Outlook end lines with "\r", others "\r\n"; Chromium and
+/// Electron report a space at the end of an editable as a no-break space and add zero-width characters around
+/// formatting. Without this, the text read again after a key would not match the text a suggestion was made for.
+pub fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .filter_map(|c| match c {
+            '\r' => Some('\n'),
+            '\u{a0}' | '\u{202f}' | '\u{2007}' => Some(' '),
+            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{fffc}' => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {

@@ -89,15 +89,67 @@ enum Fit {
     No,
 }
 
+/// The same text apart from whitespace.
+fn same_but_spaces(a: &str, b: &str) -> bool {
+    a.chars().filter(|c| !c.is_whitespace()).eq(b.chars().filter(|c| !c.is_whitespace()))
+}
+
+/// Where two texts part, for the log, without the text itself: the position and what kind of character is there.
+fn difference(a: &str, b: &str) -> String {
+    let kind = |c: Option<char>| match c {
+        None => "end".to_string(),
+        Some(c) if c.is_alphanumeric() => "letter".to_string(),
+        Some(' ') => "space".to_string(),
+        Some('\n') => "newline".to_string(),
+        Some(c) if c.is_ascii_punctuation() => "punctuation".to_string(),
+        Some(c) => format!("U+{:04X}", c as u32),
+    };
+    let at = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    format!("{at}: {} vs {}", kind(a.chars().nth(at)), kind(b.chars().nth(at)))
+}
+
+/// The last `n` characters of `text`.
+fn tail(text: &str, n: usize) -> &str {
+    match text.char_indices().rev().nth(n.saturating_sub(1)) {
+        Some((i, _)) if n > 0 => &text[i..],
+        _ => text,
+    }
+}
+
+/// Characters right before the cursor that decide whether a suggestion still fits. Only these: in apps such as
+/// T3 Code, Slack or a browser, what UI Automation reads before the cursor reaches far into the rest of the page
+/// (a chat above the input), which changes all the time without the user typing.
+const ANCHOR: usize = 160;
+/// At most this much typed (or not yet shown by the app) between two reads.
+const STEP: usize = 48;
+
+/// The part of the current line right before the cursor (at most `ANCHOR` characters): text on the lines above may
+/// belong to the page around the input, which changes on its own.
+fn anchor(before: &str) -> &str {
+    let recent = tail(before, ANCHOR);
+    match recent.rfind('\n') {
+        Some(i) => &recent[i + 1..],
+        None => recent,
+    }
+}
+
 fn fit(shown: &mut Shown, before: &str) -> Fit {
-    if before == shown.before {
+    let anchor = anchor(&shown.before);
+    if before.ends_with(anchor) {
         return Fit::Same;
     }
-    if before.len() < shown.before.len() && shown.before.starts_with(before) {
-        return Fit::Behind;
+    // The app does not show the newest characters yet: what it shows ends a little before the suggestion's start.
+    let now = self::anchor(before);
+    if let Some(at) = shown.before.rfind(now) {
+        let missing = &shown.before[at + now.len()..];
+        if !missing.is_empty() && missing.chars().count() <= STEP && !now.is_empty() {
+            return Fit::Behind;
+        }
     }
-    if let Some(typed) = before.strip_prefix(shown.before.as_str()) {
-        if shown.suggestion.consume(typed) && !shown.suggestion.is_empty() {
+    // Typed on after the suggestion's start: if it is how the suggestion goes on, it stays.
+    if let Some(at) = before.rfind(anchor) {
+        let typed = &before[at + anchor.len()..];
+        if !typed.is_empty() && typed.chars().count() <= STEP && shown.suggestion.consume(typed) && !shown.suggestion.is_empty() {
             shown.before = before.to_string();
             return Fit::TypedAlong;
         }
@@ -342,12 +394,20 @@ impl Controller {
             self.pass_key_on(all);
             return;
         };
-        // Check the field first: never type a suggestion that no longer fits where the cursor is.
+        // Check the field first: never type a suggestion that no longer fits where the cursor is. The hook only sends
+        // an accept while nothing was typed or clicked since the suggestion appeared, so a difference in spaces or
+        // invisible characters alone (Chromium and Electron report those differently from read to read) is no reason.
         if let Ok(read) = field::read() {
             match fit(&mut shown, &read.field.before) {
                 Fit::Same | Fit::TypedAlong | Fit::Behind => {}
+                Fit::No if read.field.app == shown.read.field.app && same_but_spaces(&read.field.before, &shown.before) => {}
                 Fit::No => {
-                    log!("accept: the field changed, the key goes to the app");
+                    log!(
+                        "accept: the field changed ({} → {} chars, differs at {}), the key goes to the app",
+                        shown.before.chars().count(),
+                        read.field.before.chars().count(),
+                        difference(&shown.before, &read.field.before)
+                    );
                     self.pass_key_on(all);
                     return;
                 }
@@ -410,5 +470,15 @@ mod tests {
         assert_eq!(s.before, "Hallo Piet, ik k");
         assert!(matches!(fit(&mut s, "Hallo Piet, ik kx"), Fit::No));
         assert!(matches!(fit(&mut s, "Iets anders"), Fit::No));
+        // The page far above the input changed (a chat updating): the suggestion still fits.
+        let chat = "x".repeat(500);
+        let mut s = shown(&format!("{chat} Waiting 1s\n\ndit is een test of het"), " goed werkt");
+        assert!(matches!(fit(&mut s, &format!("{chat} Waiting 2s\n\ndit is een test of het")), Fit::Same));
+        assert!(matches!(fit(&mut s, &format!("{chat} Waiting 3s\n\ndit is een test of het go")), Fit::TypedAlong));
+        assert_eq!(s.suggestion.remaining(), "ed werkt");
+        assert!(same_but_spaces("het goed ", "het goed"));
+        assert!(!same_but_spaces("het goed", "het goedx"));
+        assert_eq!(difference("het goed ", "het goed"), "8: space vs end");
+        assert_eq!(field::normalize("goed\u{a0}\u{200b}\r\nx"), "goed \nx");
     }
 }

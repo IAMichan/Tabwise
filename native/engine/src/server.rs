@@ -130,7 +130,7 @@ impl Server {
                 Ok(())
             });
         }
-        let child = command.spawn().map_err(|e| format!("llama-server: {e}"))?;
+        let child = spawn(command).map_err(|e| format!("llama-server: {e}"))?;
         #[cfg(windows)]
         let job = kill_with_us(&child);
         log!("llama-server started on port {port}, {} with {}", device.map(|d| d.description.as_str()).unwrap_or("CPU"), model.display());
@@ -188,6 +188,38 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Starts the child from one thread that lives as long as Tabwise. On Linux the death signal (`PR_SET_PDEATHSIG`) is
+/// sent when the *thread* that started the child ends, not the process: started from the short-lived load thread,
+/// llama-server got SIGTERM a moment after it was ready.
+#[cfg(target_os = "linux")]
+fn spawn(command: Command) -> std::io::Result<Child> {
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Mutex, OnceLock};
+    type Job = (Command, Sender<std::io::Result<Child>>);
+    static SPAWNER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    let spawner = SPAWNER.get_or_init(|| {
+        let (jobs, incoming) = channel::<Job>();
+        std::thread::Builder::new()
+            .name("tabwise-spawn".into())
+            .spawn(move || {
+                for (mut command, reply) in incoming {
+                    let _ = reply.send(command.spawn());
+                }
+            })
+            .expect("spawn thread");
+        Mutex::new(jobs)
+    });
+    let (reply, answer) = channel();
+    let gone = || std::io::Error::other("spawn thread stopped");
+    spawner.lock().unwrap_or_else(|e| e.into_inner()).send((command, reply)).map_err(|_| gone())?;
+    answer.recv().map_err(|_| gone())?
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn(mut command: Command) -> std::io::Result<Child> {
+    command.spawn()
 }
 
 /// A job object that kills `llama-server` when Tabwise's last handle to it closes, which happens on any exit.

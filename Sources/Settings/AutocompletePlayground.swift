@@ -60,7 +60,7 @@ struct AutocompletePlaygroundSection: View {
                         Text(last.suggestion.map { "“\($0.remaining)”" } ?? tr("autocomplete.playground.nothingShown"))
                             .foregroundStyle(last.suggestion == nil ? TabwiseTheme.textSecondary : TabwiseTheme.paper)
                     }
-                    LabeledContent(tr("autocomplete.playground.taken")) { Text(tr("autocomplete.stats.words", playground.wordsTaken)).monospacedDigit() }
+                    LabeledContent(tr("autocomplete.playground.taken")) { Text(trCount("autocomplete.stats.words", playground.wordsTaken)).monospacedDigit() }
                     DisclosureGroup(tr("autocomplete.playground.prompt")) {
                         Text(last.prompt.document)
                             .font(TabwiseTheme.mono(11))

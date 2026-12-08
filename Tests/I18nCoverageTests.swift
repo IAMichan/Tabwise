@@ -6,7 +6,7 @@ final class I18nCoverageTests: XCTestCase {
     private func usedKeys() throws -> Set<String> {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources", isDirectory: true)
-        let pattern = try NSRegularExpression(pattern: #"(?:tr|SettingText)\("([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_]+)+)""#)
+        let pattern = try NSRegularExpression(pattern: #"(?:tr|trCount|SettingText)\("([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_]+)+)""#)
         var keys = Set<String>()
         let walker = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
         while let url = walker?.nextObject() as? URL {

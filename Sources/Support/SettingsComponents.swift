@@ -427,15 +427,7 @@ struct TabwiseStatTile: View {
             Text(detail).font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(TabwiseTheme.Spacing.lg)
-        .roundedBackground(.background.secondary, radius: TabwiseTheme.Radius.card)
-    }
-}
-
-extension View {
-    /// A section whose content brings its own background (tiles): no row background or insets of the form's.
-    func settingsBareSection() -> some View {
-        listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -151,6 +151,8 @@ export const table: Table = {
   "Your style": { de: "Dein Stil", fr: "Ton style", es: "Tu estilo" },
   "{h} h {m} min": { de: "{h} Std. {m} Min.", fr: "{h} h {m} min", es: "{h} h {m} min" },
   "{m} min": { de: "{m} Min.", fr: "{m} min", es: "{m} min" },
+  "1 day": { de: "1 Tag", fr: "1 jour", es: "1 día" },
+  "1 word": { de: "1 Wort", fr: "1 mot", es: "1 palabra" },
   "{n} days in a row": { de: "{n} Tage in Folge", fr: "{n} jours d'affilée", es: "{n} días seguidos" },
   "{n} samples kept": { de: "{n} Beispiele gespeichert", fr: "{n} exemples enregistrés", es: "{n} ejemplos guardados" },
   "{n} words": { de: "{n} Wörter", fr: "{n} mots", es: "{n} palabras" },

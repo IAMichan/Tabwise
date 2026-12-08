@@ -101,6 +101,8 @@
   --menu: #171717;
   /* A system menu's highlighted row on the Mac (the accent): the chat header's and a row's "…" are system menus there. */
   --menu-highlight: #0a84ff;
+  /* Tabwise's own color: the teal of its icon, for a switch that is on. White on it reads at 3.7:1. */
+  --brand: #0d9488;
   --on-menu-highlight: #ffffff;
   /* Syntax colors of code blocks (NookPalette.syntax*). */
   --syntax-keyword: #c3a6ee;
@@ -261,7 +263,7 @@ a { color: var(--iris); }
 
 .settings nav { display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--hairline); }
 /* The sidebar's top row (the Mac's room for the traffic lights, `SettingsLayout.trafficLightInset`): back to the app. */
-.settings .settings-head { display: flex; align-items: center; height: 40px; padding: 0 var(--space-8); flex: none; }
+.settings .settings-head { display: flex; align-items: center; gap: var(--space-8); height: 40px; padding: 0 var(--space-8); flex: none; }
 .settings .settings-back { display: inline-flex; align-items: center; gap: var(--space-4); height: 26px; padding: 0 var(--space-8) 0 var(--space-4); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text2); font: var(--text-control); }
 .settings .settings-back:hover { background: var(--row-hover); color: var(--paper); }
 /* The search (`NookSearchField`, panel): the field fill without a line, 30 px high, a quiet magnifier and the "/" key. */
@@ -395,7 +397,8 @@ a { color: var(--iris); }
    on, the track lifts to the raised control fill. Weekdays and other picks from a set stay boxes. */
 .settings input[type="checkbox"]:not(.box) { appearance: none; position: relative; flex: none; width: 44px; height: 20px; margin: 0; padding: 0; border: none; border-radius: var(--radius-pill); background: var(--settings-switch); cursor: pointer; transition: background var(--motion-quick, 150ms ease-out); }
 .settings input[type="checkbox"]:not(.box)::before { content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 16px; border-radius: var(--radius-pill); background: var(--paper); box-shadow: 0 1px 2px color-mix(in srgb, var(--canvas) 40%, transparent); transition: transform var(--motion-quick, 150ms ease-out); }
-.settings input[type="checkbox"]:not(.box):checked { background: var(--settings-switch); }
+.settings input[type="checkbox"]:not(.box):checked { background: var(--brand); }
+.settings input[type="checkbox"]:not(.box):checked::before { background: #ffffff; }
 .settings input[type="checkbox"]:not(.box):checked::before { transform: translateX(16px); }
 .settings input[type="checkbox"]:not(.box):disabled { opacity: 0.45; cursor: default; }
 .settings input[type="checkbox"]:not(.box):focus-visible { outline: 2px solid var(--iris); outline-offset: 2px; }

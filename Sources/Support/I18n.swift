@@ -86,3 +86,11 @@ public func tr(_ key: String) -> String {
 public func tr(_ key: String, _ args: CVarArg...) -> String {
     I18n.text(key, args, for: I18n.shared.currentLanguage)
 }
+
+/// Translates a text with a count: `key.one` for exactly one when the language has it ("1 day"), else `key` ("%ld days").
+public func trCount(_ key: String, _ count: Int) -> String {
+    let language = I18n.shared.currentLanguage
+    let one = key + ".one"
+    if count == 1, I18n.lookup(one, for: language) != one { return I18n.lookup(one, for: language) }
+    return I18n.text(key, [count], for: language)
+}

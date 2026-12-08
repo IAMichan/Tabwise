@@ -34,6 +34,11 @@
   let showSamples = $state(false);
   let confirmDeleteKey = $state<string | null>(null);
 
+  /// "1 word" or "{n} words".
+  function words(n: number): string {
+    return n === 1 ? tr("1 woord", "1 word") : tr("{n} woorden", "{n} words", { n });
+  }
+
   function sampleKey(sample: WritingSample): string {
     return `${sample.app}|${sample.date}|${sample.text}`;
   }
@@ -356,7 +361,7 @@
         </div>
       {/if}
     {/each}
-    <div class="row">
+    <div class="row site-add">
       <input placeholder={tr("App toevoegen, bijv. Slack.exe", "Add an app, e.g. Slack.exe")} bind:value={newApp} onkeydown={(e) => e.key === "Enter" && addApp()} />
       <button onclick={addApp}>{tr("Voeg toe", "Add")}</button>
     </div>
@@ -428,7 +433,7 @@
           class="ghost"
           use:tip={tr("De website waar je het laatst typte toevoegen", "Add the website you last typed on")}
           onclick={() => addSite(quickLastSite)}
-        >{quickLastSite}</button>
+        ><Ico name="plus" size={13} /> {quickLastSite}</button>
       {/if}
     </div>
   </div>
@@ -577,22 +582,22 @@
     <p class="faint note">{tr("Nog niets aangevuld. Typ in een app en neem een voorstel met Tab.", "Nothing completed yet. Type in an app and take a suggestion with Tab.")}</p>
   {/if}
   <div class="tiles">
-    <div class="tile"><small class="faint">{tr("Vandaag", "Today")}</small><strong>{st.today.takes}×</strong><small>{tr("{n} woorden", "{n} words", { n: st.today.words })}</small></div>
-    <div class="tile"><small class="faint">{tr("Deze week", "This week")}</small><strong>{st.week.takes}×</strong><small>{tr("{n} woorden", "{n} words", { n: st.week.words })}</small></div>
-    <div class="tile"><small class="faint">{tr("Totaal", "Total")}</small><strong>{st.total.takes}×</strong><small>{tr("{n} woorden", "{n} words", { n: st.total.words })}</small></div>
+    <div class="tile"><small class="faint">{tr("Vandaag", "Today")}</small><strong>{st.today.takes}×</strong><small>{words(st.today.words)}</small></div>
+    <div class="tile"><small class="faint">{tr("Deze week", "This week")}</small><strong>{st.week.takes}×</strong><small>{words(st.week.words)}</small></div>
+    <div class="tile"><small class="faint">{tr("Totaal", "Total")}</small><strong>{st.total.takes}×</strong><small>{words(st.total.words)}</small></div>
     <div class="tile"><small class="faint">{tr("Voorstellen genomen", "Suggestions taken")}</small><strong>{Math.round(st.acceptance * 100)}%</strong><small>{tr("{taken} van {shown}", "{taken} of {shown}", { taken: st.total.accepted, shown: st.total.shown })}</small></div>
   </div>
   <h3>{tr("Details", "Details")}</h3>
   <div class="group">
     <div class="row"><span>{tr("Typtijd bespaard", "Typing time saved")}</span><span>{minutes(st.minutesSaved)}</span></div>
     <div class="row"><span>{tr("Tekens ingevuld", "Characters filled in")}</span><span>{st.total.characters}</span></div>
-    <div class="row"><span>{tr("Reeks", "Streak")}</span><span>{tr("{n} dagen op rij", "{n} days in a row", { n: st.streak })}</span></div>
+    <div class="row"><span>{tr("Reeks", "Streak")}</span><span>{st.streak === 1 ? tr("1 dag", "1 day") : tr("{n} dagen op rij", "{n} days in a row", { n: st.streak })}</span></div>
   </div>
   {#if st.topApps.length}
     <h3>{tr("Waar je het meest aanvult", "Where you complete the most")}</h3>
     <div class="group">
       {#each st.topApps as [id, count] (id)}
-        <div class="row"><span>{appName(id)}</span><span class="faint">{count.takes}× · {tr("{n} woorden", "{n} words", { n: count.words })}</span></div>
+        <div class="row"><span>{appName(id)}</span><span class="faint">{count.takes}× · {words(count.words)}</span></div>
       {/each}
     </div>
   {/if}
@@ -617,7 +622,7 @@
   .sample-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .sample-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
   .sample-text { margin: 0; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; user-select: text; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-top: 12px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: var(--space-8); margin-top: var(--space-32); }
   .tile { display: flex; flex-direction: column; gap: 2px; background: var(--field); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
   .tile strong { font: var(--text-heading); }
   .site-head { display: inline-flex; align-items: center; gap: var(--space-6); }

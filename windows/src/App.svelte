@@ -5,6 +5,7 @@
   import { APP_LANGUAGES, tr } from "./lib/i18n.svelte";
   import Ico from "./components/Ico.svelte";
   import Autocomplete from "./views/Autocomplete.svelte";
+  import logo from "../src-tauri/icons/32x32.png";
 
   type Part = "general" | "apps" | "style" | "playground" | "stats";
   const PARTS: Part[] = ["general", "apps", "style", "playground", "stats"];
@@ -40,7 +41,7 @@
 {#if appState.settings}
   <div class="settings">
     <nav aria-label={tr("Instellingen", "Settings")}>
-      <div class="settings-head"><strong>Tabwise</strong></div>
+      <div class="settings-head"><img src={logo} alt="" width="20" height="20" /><strong>Tabwise</strong></div>
       <div class="pages">
         <div class="group-rows">
           {#each PARTS as p (p)}
@@ -84,7 +85,8 @@
 <style>
   .settings { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; min-height: 0; }
   .main-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  .settings-head strong { font: var(--text-emphasis); padding: 0 var(--space-6); }
+  .settings-head { padding-left: var(--space-12); }
+  .settings-head strong { font: var(--text-emphasis); }
   .language { display: flex; flex-direction: column; gap: var(--space-4); margin-top: auto; }
   .version { margin-top: var(--space-24); }
   @media (max-width: 640px) {

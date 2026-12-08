@@ -733,12 +733,20 @@ struct AutocompleteSettingsSection: View {
                     }
                 }
             }
-            HStack {
-                TextField(tr("autocomplete.apps.siteAdd"), text: $newSite).onSubmit(addSite)
+            HStack(spacing: TabwiseTheme.Spacing.sm) {
+                TextField(tr("autocomplete.apps.siteAdd"), text: $newSite, prompt: Text(tr("autocomplete.apps.siteAdd")))
+                    .labelsHidden()
+                    .settingsField()
+                    .onSubmit(addSite)
                 Button(tr("autocomplete.apps.add"), action: addSite).disabled(cleanedSite(newSite) == nil)
-                if let last = autocomplete.lastSite, store.prefs.sites[last] == nil {
-                    Button(last) { store.prefs.sites[last] = CompletionSiteRule() }.accessibilityHint(tr("autocomplete.apps.addLast"))
+            }
+            if let last = autocomplete.lastSite, store.prefs.sites[last] == nil {
+                Button { store.prefs.sites[last] = CompletionSiteRule() } label: {
+                    Label(last, systemImage: "plus.circle.fill")
                 }
+                .buttonStyle(.tabwiseBorderless)
+                .help(tr("autocomplete.apps.addLast"))
+                .accessibilityHint(tr("autocomplete.apps.addLast"))
             }
         } header: {
             SettingsSectionTitle(tr("autocomplete.apps.sites"), info: tr("autocomplete.apps.sitesFooter"))
@@ -852,16 +860,18 @@ struct AutocompleteSettingsSection: View {
         let recent = stats.recent(30)
         return Group {
             Section {
-                HStack(spacing: TabwiseTheme.Spacing.md) {
+                HStack(spacing: TabwiseTheme.Spacing.lg) {
                     TabwiseStatTile(title: tr("autocomplete.stats.today"), value: tr("autocomplete.stats.timesShort", today.takes),
-                             detail: tr("autocomplete.stats.words", today.words), symbol: "sun.max.fill")
+                             detail: trCount("autocomplete.stats.words", today.words), symbol: "sun.max.fill")
+                    Divider()
                     TabwiseStatTile(title: tr("autocomplete.stats.week"), value: tr("autocomplete.stats.timesShort", week.takes),
-                             detail: tr("autocomplete.stats.words", week.words), symbol: "calendar")
+                             detail: trCount("autocomplete.stats.words", week.words), symbol: "calendar")
+                    Divider()
                     TabwiseStatTile(title: tr("autocomplete.stats.total"), value: tr("autocomplete.stats.timesShort", stats.totalTakes),
-                             detail: tr("autocomplete.stats.words", stats.totalWords), symbol: "sum")
+                             detail: trCount("autocomplete.stats.words", stats.totalWords), symbol: "sum")
                 }
+                .padding(.vertical, TabwiseTheme.Spacing.xs)
             }
-            .settingsBareSection()
 
             Section(tr("autocomplete.stats.chart")) {
                 if stats.totalTakes == 0 {
@@ -886,7 +896,7 @@ struct AutocompleteSettingsSection: View {
                 LabeledContent(tr("autocomplete.stats.saved")) { Text(duration(stats.minutesSaved)).monospacedDigit() }
                 LabeledContent(tr("autocomplete.stats.characters")) { Text("\(stats.totalCharacters)").monospacedDigit() }
                 LabeledContent(tr("autocomplete.stats.acceptance")) { Text("\(Int((stats.acceptance * 100).rounded()))%").monospacedDigit() }
-                LabeledContent(tr("autocomplete.stats.streakTitle")) { Text(tr("autocomplete.stats.streak", stats.streak())).monospacedDigit() }
+                LabeledContent(tr("autocomplete.stats.streakTitle")) { Text(trCount("autocomplete.stats.streak", stats.streak())).monospacedDigit() }
             } header: {
                 SettingsSectionTitle(tr("autocomplete.stats.details"), info: tr("autocomplete.stats.footer"))
             }

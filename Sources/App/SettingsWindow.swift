@@ -12,6 +12,7 @@ struct SettingsWindow: View {
                 Label(page.title, systemImage: page.symbol).tag(page)
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
+            .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
         } detail: {
             Form {
                 AutocompleteSettingsSection(page: navigation.page)
@@ -31,7 +32,7 @@ struct SettingsWindow: View {
     static func open() {
         if window == nil {
             let made = NSWindow(contentViewController: NSHostingController(rootView: SettingsWindow()))
-            made.title = tr("app.settings.title")
+            made.title = SettingsNavigation.shared.page.title
             made.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             made.setContentSize(NSSize(width: 820, height: 640))
             made.isReleasedWhenClosed = false
@@ -41,5 +42,28 @@ struct SettingsWindow: View {
         }
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// The app's name, icon and version at the foot of the sidebar.
+private struct SidebarFooter: View {
+    var body: some View {
+        HStack(spacing: TabwiseTheme.Spacing.md) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Tabwise").font(TabwiseTheme.TextStyle.label.weight(.semibold))
+                Text(UpdateState.shared.version)
+                    .font(TabwiseTheme.TextStyle.caption)
+                    .foregroundStyle(TabwiseTheme.textSecondary)
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, TabwiseTheme.Spacing.lg)
+        .padding(.vertical, TabwiseTheme.Spacing.md)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -118,7 +118,8 @@ struct SettingText: View {
     var body: some View { Text(tr(key)) }
 }
 
-/// A section's title, with what it is about under it.
+/// A section's title. What the section is about sits behind an ⓘ next to it, so a page reads as its settings and not
+/// as paragraphs about them.
 struct SettingsSectionTitle: View {
     let title: String
     var info: String?
@@ -129,9 +130,9 @@ struct SettingsSectionTitle: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
+        HStack(alignment: .firstTextBaseline, spacing: TabwiseTheme.Spacing.xs) {
             Text(title)
-            if let info, !info.isEmpty { SettingsExplanation(text: info) }
+            if let info, !info.isEmpty { SettingsInfoButton(text: info) }
         }
     }
 }

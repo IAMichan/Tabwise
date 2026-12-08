@@ -4,7 +4,6 @@ import type { Table } from "./catalog";
 
 export const table: Table = {
   "+ {n} older samples": { de: "+ {n} ältere Beispiele", fr: "+ {n} exemples plus anciens", es: "+ {n} ejemplos más antiguos" },
-  "A model on your computer suggests how your sentence goes on, as gray text at your cursor. No subscription, nothing leaves your computer.": { de: "Ein Modell auf deinem Computer schlägt vor, wie dein Satz weitergeht, als graue Schrift am Cursor. Kein Abo, nichts verlässt deinen Computer.", fr: "Un modèle sur votre ordinateur propose la suite de votre phrase, en gris au curseur. Sans abonnement, rien ne quitte votre ordinateur.", es: "Un modelo en tu ordenador sugiere cómo sigue tu frase, en gris junto al cursor. Sin suscripción, nada sale de tu ordenador." },
   "About you and how you write": { de: "Über dich und wie du schreibst", fr: "À propos de toi et de ta façon d'écrire", es: "Sobre ti y cómo escribes" },
   "Add": { de: "Hinzufügen", fr: "Ajouter", es: "Añadir" },
   "Add a website, e.g. mail.google.com": { de: "Website hinzufügen, z. B. mail.google.com", fr: "Ajouter un site web, p. ex. mail.google.com", es: "Añadir un sitio web, p. ej. mail.google.com" },
@@ -141,7 +140,6 @@ export const table: Table = {
   "What you just copied (up to five minutes). Passwords from a password manager are skipped.": { de: "Was du gerade kopiert hast (bis zu fünf Minuten). Passwörter aus einem Passwortmanager werden übersprungen.", fr: "Ce que tu viens de copier (jusqu'à cinq minutes). Les mots de passe d'un gestionnaire de mots de passe sont ignorés.", es: "Lo que acabas de copiar (hasta cinco minutos). Las contraseñas de un gestor de contraseñas se omiten." },
   "What's on your screen, fixing typos, choosing other words and behavior on battery come later.": { de: "Was auf deinem Bildschirm steht, Tippfehler korrigieren, andere Wörter wählen und das Verhalten im Akkubetrieb kommen später.", fr: "Ce qui est à l'écran, corriger les fautes de frappe, choisir d'autres mots et le comportement sur batterie arrivent plus tard.", es: "Lo que hay en tu pantalla, corregir erratas, elegir otras palabras y el comportamiento con batería llegarán más adelante." },
   "Where autocomplete works, per app and per website.": { de: "Wo die Vervollständigung funktioniert, pro App und pro Website.", fr: "Où la complétion fonctionne, par app et par site web.", es: "Dónde funciona el autocompletado, por app y por sitio web." },
-  "Where you are": { de: "Wo du bist", fr: "Où tu es", es: "Dónde estás" },
   "Where you complete the most": { de: "Wo du am meisten vervollständigst", fr: "Où tu complètes le plus", es: "Dónde más completas" },
   "With its own instructions": { de: "Mit eigener Anleitung", fr: "Avec ses propres instructions", es: "Con instrucciones propias" },
   "without per-word confidence": { de: "ohne Sicherheit pro Wort", fr: "sans confiance par mot", es: "sin confianza por palabra" },

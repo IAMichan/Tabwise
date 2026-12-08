@@ -61,11 +61,6 @@
       </div>
     </nav>
     <div class="main-col">
-      <div class="crumbs" aria-label={tr("Waar je bent", "Where you are")}>
-        <span class="faint">{tr("Instellingen", "Settings")}</span>
-        <span class="chev">›</span>
-        <span class="here">{title(part)}</span>
-      </div>
       <div class="pane">
         <div class="page">
           <header class="intro">

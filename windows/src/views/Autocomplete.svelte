@@ -173,7 +173,6 @@
   <!-- The Mac's first tab (`enableSection`): "Type less, in any app" with its line, the switch, how it stands; the model,
        suggestions and keys follow once it is on. -->
   <h3>{tr("Typ minder, in elke app", "Type less, in any app")}</h3>
-  <p class="section-info">{tr("Een model op je computer stelt voor hoe je zin verdergaat, als grijze tekst bij je cursor. Geen abonnement, niets verlaat je computer.", "A model on your computer suggests how your sentence goes on, as gray text at your cursor. No subscription, nothing leaves your computer.")}</p>
   <div class="group">
     <label class="row">
       <span>
@@ -363,7 +362,7 @@
     {/each}
     <div class="row site-add">
       <input placeholder={tr("App toevoegen, bijv. Slack.exe", "Add an app, e.g. Slack.exe")} bind:value={newApp} onkeydown={(e) => e.key === "Enter" && addApp()} />
-      <button onclick={addApp}>{tr("Voeg toe", "Add")}</button>
+      <button disabled={!newApp.trim()} onclick={addApp}>{tr("Voeg toe", "Add")}</button>
     </div>
   </div>
   <p class="faint note">

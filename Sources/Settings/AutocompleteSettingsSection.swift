@@ -239,12 +239,14 @@ struct AutocompleteSettingsSection: View {
             }
             .onChange(of: store.prefs.modelPath) { _, _ in autocomplete.refresh() }
             if !isRemote {
+                // The file actions are rarely needed: one quiet menu instead of a row of three buttons.
                 LabeledContent(tr("autocomplete.modelFile")) {
-                    // Side by side while they fit; under each other in a narrow window or a longer language.
-                    ViewThatFits(in: .horizontal) {
-                        HStack { modelFileButtons }
-                        VStack(alignment: .trailing) { modelFileButtons }
-                    }
+                    Menu { modelFileButtons } label: { Image(icon: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help(tr("autocomplete.modelFile"))
+                        .accessibilityLabel(tr("autocomplete.modelFile"))
                 }
             }
             if !isRemote, !store.prefs.modelPath.hasPrefix(CompletionSource.brainPrefix) {
@@ -665,8 +667,11 @@ struct AutocompleteSettingsSection: View {
             if let uses = store.stats.apps[app.bundleID]?.takes, uses > 0 {
                 Text(tr("autocomplete.stats.timesShort", uses)).font(TabwiseTheme.TextStyle.detail).monospacedDigit().foregroundStyle(TabwiseTheme.textSecondary)
             }
-            Button(tr("settings2.manage")) { editingApp = app.bundleID }
-                .controlSize(.small)
+            Button { editingApp = app.bundleID } label: { Image(icon: "slider.horizontal.3") }
+                .buttonStyle(.tabwiseBorderless)
+                .foregroundStyle(TabwiseTheme.textSecondary)
+                .help(tr("settings2.manage"))
+                .accessibilityLabel(tr("settings2.manage"))
             Toggle("", isOn: enabledBinding(app.bundleID)).labelsHidden().compactSwitch()
                 .accessibilityLabel(tr("autocomplete.enable"))
         }

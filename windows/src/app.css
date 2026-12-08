@@ -288,15 +288,7 @@ a { color: var(--iris); }
 .settings nav .navrow:has(.detail) { min-height: 40px; }
 .settings nav .none { font: var(--text-detail); color: var(--text2); text-align: center; padding: var(--space-16) var(--space-8); margin: 0; }
 /* The bar over the page (`SettingsPageBar`): Settings › page in 14 px medium, a line under it. */
-.settings .crumbs { display: flex; align-items: center; gap: var(--space-6); height: 48px; flex: none; padding: 0 calc(var(--caption-button) * 3 + var(--space-8)) 0 var(--space-16); border-bottom: 1px solid var(--hairline); font: var(--text-emphasis); white-space: nowrap; overflow: hidden; }
-.settings .crumbs .faint { color: var(--text3); }
-.settings .crumbs .chev { display: grid; place-items: center; color: var(--text-muted); }
-.settings .crumbs .here { color: var(--paper); overflow: hidden; text-overflow: ellipsis; }
-.settings .crumbs .spacer { flex: 1; min-width: var(--space-12); }
 /* Restore defaults on the right of the bar: a small quiet button, dim while nothing differs from the defaults. */
-.settings .crumbs .restore { display: inline-flex; align-items: center; gap: var(--space-6); height: 24px; padding: 0 var(--space-12); border: none; border-radius: var(--radius-chip); background: var(--row-hover); color: var(--text-strong); font: var(--text-detail); font-weight: 500; }
-.settings .crumbs .restore:disabled { color: var(--text3); opacity: 0.6; }
-.settings .crumbs .restore:hover:not(:disabled) { background: var(--row-selected); }
 .settings .pane { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .settings .pane > .page { max-width: 860px; margin: 0 auto; padding: var(--space-24); }
 /* The top of a page (`SettingsPageIntro`): the name in display type, one line on what it holds, the tabs, a line on the
@@ -442,8 +434,7 @@ a { color: var(--iris); }
   .settings { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   /* On the phone the pages are one row of chips over the page, without search, headings or the bar. */
   .settings nav { border-right: none; border-bottom: 1px solid var(--hairline); }
-  .settings .settings-search, .settings .heading, .settings .crumbs { display: none; }
-  .settings .pages { flex-direction: row; overflow-x: auto; padding: var(--space-8); gap: var(--space-4); }
+  .settings .settings-search, .settings .heading,   .settings .pages { flex-direction: row; overflow-x: auto; padding: var(--space-8); gap: var(--space-4); }
   .settings .group-rows { flex-direction: row; gap: var(--space-4); }
   .settings .entry { grid-template-columns: 1fr; }
   /* One column on a narrow window, with controls large enough to touch. */

@@ -86,7 +86,7 @@ impl Session {
         self.proposal.take().is_some()
     }
 
-    /// The field was read again (after a key, or after Nook typed): letters typed that the suggestion predicted move it
+    /// The field was read again (after a key, or after Tabwise typed): letters typed that the suggestion predicted move it
     /// on; anything else drops it.
     pub fn on_read(&mut self, field: &str, before: &str) -> ReadOutcome {
         let Some(proposal) = self.proposal.as_mut() else { return ReadOutcome::None };
@@ -195,7 +195,7 @@ mod tests {
     fn accepted_word_then_read_keeps_rest() {
         let mut s = session();
         s.accept(false, AcceptOptions::default());
-        // The app now shows the word Nook typed.
+        // The app now shows the word Tabwise typed.
         assert_eq!(s.on_read("field", "I will see"), ReadOutcome::Kept);
         assert_eq!(s.proposal().unwrap().suggestion.remaining(), " you tomorrow.");
     }

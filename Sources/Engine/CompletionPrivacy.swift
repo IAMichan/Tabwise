@@ -2,7 +2,7 @@ import Foundation
 
 /// Takes out what looks like a secret before text is kept as a writing sample or given to the model as context: card
 /// numbers, IBANs, Dutch citizen service numbers (BSN), API keys and tokens, private keys, passwords after "password:" (in the
-/// five languages Nook speaks) or in a setting named after one, bearer tokens, logins and signatures in links.
+/// five languages Tabwise speaks) or in a setting named after one, bearer tokens, logins and signatures in links.
 enum CompletionPrivacy {
     static let placeholder = "[redacted]"
 

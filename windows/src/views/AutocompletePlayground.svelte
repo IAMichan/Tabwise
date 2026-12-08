@@ -2,11 +2,11 @@
   import { tip } from "../components/tip";
   // Instellingen › Aanvullen › Testen: een tekstvak om aanvullen te proberen zonder Instellingen te verlaten. Hetzelfde
   // model, dezelfde voorstellen en dezelfde emoji als in andere apps; wat je hier typt wordt niet bewaard en telt niet mee.
-  import { nook } from "../lib/state.svelte";
+  import { appState } from "../lib/state.svelte";
   import { tr } from "../lib/i18n.svelte";
   import { autocomplete, nextChunk, type EmojiChoices, type PlaygroundResult } from "../lib/autocomplete";
 
-  const ac = $derived(nook.settings!.autocomplete);
+  const ac = $derived(appState.settings!.autocomplete);
   let text = $state("");
   let suggestion = $state("");
   let last = $state<PlaygroundResult | null>(null);

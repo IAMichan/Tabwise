@@ -1,4 +1,4 @@
-//! Nook Autocomplete for Windows: a tray app that suggests how your sentence goes on, in any app, with a model on a
+//! Tabwise for Windows: a tray app that suggests how your sentence goes on, in any app, with a model on a
 //! local server (Ollama or LM Studio). A Settings window, the ghost-text window and the tray icon; no other UI.
 
 mod autocomplete;
@@ -48,7 +48,7 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("Nook Autocomplete could not start");
+        .expect("Tabwise could not start");
 }
 
 /// Warnings and errors go to stderr in a debug build; a release build on Windows has no console.

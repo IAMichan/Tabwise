@@ -3,7 +3,7 @@ import AppKit
 import ApplicationServices
 
 /// Reads an app's text through the macOS accessibility layer (the one VoiceOver uses) instead of a screenshot.
-/// That also works when the app is hidden or behind other windows, so Nook can read an app entirely in the background
+/// That also works when the app is hidden or behind other windows, so Tabwise can read an app entirely in the background
 /// without the user seeing anything. Asks once for Accessibility permission.
 enum AppTextReader {
     static var hasPermission: Bool { AXIsProcessTrusted() }
@@ -106,7 +106,7 @@ enum AppTextReader {
     }
 
     /// How long one walk through an app's elements may take. A chat app with thousands of elements keeps answering for
-    /// seconds, and every answer costs the app and Nook CPU; what has been read by then is enough.
+    /// seconds, and every answer costs the app and Tabwise CPU; what has been read by then is enough.
     private static let walkSeconds: CFTimeInterval = 0.6
 
     /// The attributes `collect` needs of an element, asked in one round trip: one message to the app instead of five.

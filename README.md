@@ -1,10 +1,10 @@
-# Nook Autocomplete
+# Tabwise
 
 Suggestions as you type, in any Mac app. A model on your Mac reads the sentence you are writing and shows how it goes
 on as gray text at the cursor. **Tab** takes the next word, **⇧Tab** the whole suggestion, and typing what it says keeps
 the rest. By default nothing you type leaves your Mac; a model API or your subscription only runs when you choose one.
 
-Nook Autocomplete is the autocomplete of [Nook](https://github.com/IAMichan/Nook) as an app of its own: a small menu bar
+Tabwise is the autocomplete of [Nook](https://github.com/IAMichan/Nook) as an app of its own: a small menu bar
 app without the rest of Nook. Nook keeps its own copy.
 
 ## What it does
@@ -41,16 +41,16 @@ and is built and tested on Windows in CI. See [windows/README.md](windows/README
 
 ```sh
 xcodegen
-open NookAutocomplete.xcodeproj
+open Tabwise.xcodeproj
 ```
 
 Or from the command line:
 
 ```sh
 xcodegen
-xcodebuild -project NookAutocomplete.xcodeproj -scheme NookAutocomplete -configuration Release \
+xcodebuild -project Tabwise.xcodeproj -scheme Tabwise -configuration Release \
   -derivedDataPath .build/DerivedData -skipMacroValidation build
-open ".build/DerivedData/Build/Products/Release/Nook Autocomplete.app"
+open ".build/DerivedData/Build/Products/Release/Tabwise.app"
 ```
 
 MLX's Hugging Face loader is a Swift macro: Xcode asks once to trust it, and `xcodebuild` needs
@@ -66,11 +66,16 @@ On first launch, Settings opens. Turn autocomplete on and allow:
 - **Input Monitoring** — to follow your keys (listen only; it never holds a key back).
 - **Screen Recording** (optional) — to read the text around the field, such as the message you reply to.
 
+Tabwise was called Nook Autocomplete before. Its first launch takes that version's data along
+(`Application Support/Nook Autocomplete` moves to `Application Support/Tabwise`, settings are copied, Keychain items are
+read once and saved under the new name; `LegacyData`). macOS ties permissions to the bundle id, so they have to be
+granted again; the old `Nook Autocomplete` entries in System Settings can be removed.
+
 ## Test
 
 ```sh
 xcodegen
-xcodebuild -project NookAutocomplete.xcodeproj -scheme NookAutocomplete -derivedDataPath .build/DerivedData \
+xcodebuild -project Tabwise.xcodeproj -scheme Tabwise -derivedDataPath .build/DerivedData \
   -skipMacroValidation test
 ```
 

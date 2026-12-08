@@ -9,7 +9,7 @@ private let autocompleteTapCallback: CGEventTapCallBack = { _, type, event, refc
 }
 
 /// Autocomplete's event tap: one that only listens, the way Cotypist's does. macOS hands it a copy of each key and click
-/// and never waits for it, so nothing Nook does (the notch redrawing, a model loading, a slow main thread) can hold up
+/// and never waits for it, so nothing Tabwise does (the notch redrawing, a model loading, a slow main thread) can hold up
 /// typing in another app. The keys autocomplete takes from the app (accept, Escape, the picker's keys) are system hot keys,
 /// registered only while they mean something (see `AutocompleteHotKeys`); this tap only tells the controller what was typed
 /// and clicked, so it can follow along.
@@ -56,7 +56,7 @@ final class AutocompleteKeyTap: @unchecked Sendable {
             ready.signal()
             CFRunLoopRun()
         }
-        thread.name = "nl.imdigital.nook.autocomplete.tap"
+        thread.name = "nl.imdigital.tabwise.tap"
         thread.qualityOfService = .userInteractive
         thread.start()
         // Only the moment it takes to start a thread: `stop` needs its run loop.
@@ -87,7 +87,7 @@ final class AutocompleteKeyTap: @unchecked Sendable {
             Log.autocomplete.info("Key tap disabled (\(type.rawValue)); enabling it again")
             if let port = locked({ self.port }) { CGEvent.tapEnable(tap: port, enable: true) }
         case .keyDown:
-            // What Nook types itself. Some apps lose the mark, so also check who sent it.
+            // What Tabwise types itself. Some apps lose the mark, so also check who sent it.
             if event.getIntegerValueField(.eventSourceUserData) == AutocompleteTyper.marker
                 || event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) { return }
             send(.key(Self.press(event), flags: event.flags))

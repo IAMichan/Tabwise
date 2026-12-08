@@ -1,5 +1,5 @@
 //! The local servers a model for autocomplete can run on (Nook's `AIProvider`, limited to the servers on this
-//! computer). Nook Autocomplete has no external brain: typed text never leaves the computer.
+//! computer). Tabwise has no external brain: typed text never leaves the computer.
 
 use serde::{Deserialize, Serialize};
 

@@ -23,26 +23,26 @@ struct AutocompletePlaygroundSection: View {
                     .overlay(alignment: .topLeading) {
                         if playground.isEmpty {
                             Text(tr("autocomplete.playground.placeholder"))
-                                .foregroundStyle(NookTheme.textTertiary)
+                                .foregroundStyle(TabwiseTheme.textTertiary)
                                 .padding(.leading, 9)
-                                .padding(.top, NookTheme.Spacing.md)
+                                .padding(.top, TabwiseTheme.Spacing.md)
                                 .allowsHitTesting(false)
                         }
                     }
-                    .roundedBackground(NookTheme.well, radius: NookTheme.Radius.control)
-                    .roundedStrokeBorder(.quaternary, radius: NookTheme.Radius.control)
-                HStack(spacing: NookTheme.Spacing.md) {
+                    .roundedBackground(TabwiseTheme.well, radius: TabwiseTheme.Radius.control)
+                    .roundedStrokeBorder(.quaternary, radius: TabwiseTheme.Radius.control)
+                HStack(spacing: TabwiseTheme.Spacing.md) {
                     if playground.thinking {
                         BusyLine(tr("autocomplete.playground.thinking"))
                     } else if playground.suggestion != nil {
                         Text(tr("autocomplete.playground.keys", store.prefs.acceptWord.label, store.prefs.acceptAll.label))
-                            .foregroundStyle(NookTheme.textSecondary)
+                            .foregroundStyle(TabwiseTheme.textSecondary)
                     }
                     Spacer()
                     SettingsInfoButton(text: tr("autocomplete.playground.footer"))
                     Button(tr("autocomplete.playground.clear")) { editor.clear() }.disabled(playground.isEmpty)
                 }
-                .font(NookTheme.TextStyle.detail)
+                .font(TabwiseTheme.TextStyle.detail)
             }
 
             if let last = playground.last {
@@ -53,20 +53,20 @@ struct AutocompletePlaygroundSection: View {
                     LabeledContent(tr("autocomplete.playground.time")) { Text(tr("autocomplete.playground.ms", last.milliseconds)).monospacedDigit() }
                     LabeledContent(tr("autocomplete.playground.answer")) {
                         Text(last.raw.isEmpty ? tr("autocomplete.playground.noAnswer") : "“\(last.raw)”")
-                            .foregroundStyle(last.raw.isEmpty ? NookTheme.textSecondary : NookTheme.paper)
+                            .foregroundStyle(last.raw.isEmpty ? TabwiseTheme.textSecondary : TabwiseTheme.paper)
                             .textSelection(.enabled)
                     }
                     LabeledContent(tr("autocomplete.playground.shown")) {
                         Text(last.suggestion.map { "“\($0.remaining)”" } ?? tr("autocomplete.playground.nothingShown"))
-                            .foregroundStyle(last.suggestion == nil ? NookTheme.textSecondary : NookTheme.paper)
+                            .foregroundStyle(last.suggestion == nil ? TabwiseTheme.textSecondary : TabwiseTheme.paper)
                     }
                     LabeledContent(tr("autocomplete.playground.taken")) { Text(tr("autocomplete.stats.words", playground.wordsTaken)).monospacedDigit() }
                     DisclosureGroup(tr("autocomplete.playground.prompt")) {
                         Text(last.prompt.document)
-                            .font(NookTheme.mono(11))
+                            .font(TabwiseTheme.mono(11))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, NookTheme.Spacing.xs)
+                            .padding(.top, TabwiseTheme.Spacing.xs)
                     }
                 }
             }
@@ -220,7 +220,7 @@ private struct PlaygroundEditor: NSViewRepresentable {
         scroll.borderType = .noBorder
         // TextKit 1: the ghost is placed with the layout manager.
         let textView = PlaygroundTextView(usingTextLayoutManager: false)
-        // It shows its own suggestions: autocomplete in Nook's own fields leaves it alone.
+        // It shows its own suggestions: autocomplete in Tabwise's own fields leaves it alone.
         textView.identifier = NSUserInterfaceItemIdentifier(AutocompleteField.ownOptOut + ".playground")
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)

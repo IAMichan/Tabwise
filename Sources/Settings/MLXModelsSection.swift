@@ -42,7 +42,7 @@ struct MLXModelsSection: View {
                             installs.remove(option.id)
                         }
                         .labelled(tr("autocomplete.mlx.remove"))
-                        .buttonStyle(.nookBorderless)
+                        .buttonStyle(.tabwiseBorderless)
                     }
                 } else {
                     Button(tr("autocomplete.download")) { installs.install(option.id) }
@@ -50,11 +50,11 @@ struct MLXModelsSection: View {
                 }
             }
         } label: {
-            VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
                 Text(option.title)
                 Text(detail(option, onMac: onMac))
-                    .font(NookTheme.TextStyle.detail)
-                    .foregroundStyle(NookTheme.textSecondary)
+                    .font(TabwiseTheme.TextStyle.detail)
+                    .foregroundStyle(TabwiseTheme.textSecondary)
             }
         }
     }

@@ -3,7 +3,7 @@ import Combine
 import CryptoKit
 
 /// Autocomplete's settings (UserDefaults, one JSON value), statistics, writing samples and turned-down phrases (small files
-/// in Application Support/Nook/Autocomplete, readable only by you; the samples and phrases encrypted, see `CompletionSealing`),
+/// in Application Support/Tabwise/Autocomplete, readable only by you; the samples and phrases encrypted, see `CompletionSealing`),
 /// its models folder, and the pauses.
 @MainActor
 final class AutocompleteStore: ObservableObject {
@@ -40,7 +40,7 @@ final class AutocompleteStore: ObservableObject {
     /// Sealed files this launch cannot open because the Keychain did not give the key: kept as they are, never written over.
     private var locked: Set<String> = []
 
-    static var folder: URL { NookPaths.supportDirectory.appendingPathComponent("Autocomplete", isDirectory: true) }
+    static var folder: URL { TabwisePaths.supportDirectory.appendingPathComponent("Autocomplete", isDirectory: true) }
     static var modelsFolder: URL {
         let folder = Self.folder.appendingPathComponent("Models", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -48,6 +48,7 @@ final class AutocompleteStore: ObservableObject {
     }
 
     private init() {
+        LegacyData.copySettings(into: defaults)
         var prefs = defaults.data(forKey: Self.prefsKey).map(CompletionPreferences.decode) ?? CompletionPreferences()
         // The settings of the first version (on/off, accept key, model file).
         if defaults.object(forKey: Self.prefsKey) == nil {
@@ -187,7 +188,7 @@ final class AutocompleteStore: ObservableObject {
 
     /// Keeps a trained adapter, sealed. Without the Keychain's key it is not kept at all: it is never written plain.
     func saveAdapter(_ gguf: Data, info: CompletionAdapterInfo) throws {
-        guard let key else { throw NookError(tr("autocomplete.adapter.noKey")) }
+        guard let key else { throw TabwiseError(tr("autocomplete.adapter.noKey")) }
         try FileManager.default.createDirectory(at: Self.adapterFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try SafeStorage.write(try CompletionSealing.seal(gguf, key: key), to: Self.adapterFile)
         let encoder = JSONEncoder()
@@ -201,7 +202,7 @@ final class AutocompleteStore: ObservableObject {
     func openedAdapter() -> URL? {
         guard adapter != nil, let key, let sealed = try? Data(contentsOf: Self.adapterFile),
               let gguf = CompletionSealing.open(sealed, key: key) else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("nook-autocomplete-adapter-\(UUID().uuidString).gguf")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tabwise-adapter-\(UUID().uuidString).gguf")
         guard FileManager.default.createFile(atPath: url.path, contents: gguf, attributes: [.posixPermissions: 0o600]) else { return nil }
         return url
     }
@@ -287,7 +288,7 @@ enum AutocompleteSettingsTab: String, CaseIterable, Identifiable {
     var title: String { tr("autocomplete.tab.\(rawValue)") }
 }
 
-/// Downloads GGUF models (from the list, or a pasted link) into Nook's models folder, with progress, and checks that what
+/// Downloads GGUF models (from the list, or a pasted link) into Tabwise's models folder, with progress, and checks that what
 /// arrived is a GGUF model before it can be used.
 @MainActor
 final class CompletionDownloads: NSObject, ObservableObject, URLSessionDownloadDelegate {

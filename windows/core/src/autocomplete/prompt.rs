@@ -1,6 +1,6 @@
 //! What the model reads. Ported from `CompletionSuggestion.swift` (`CompletionContext`, `CompletionFieldKey`,
 //! `CompletionPrompt`, `PromptBuilder`, `CompletionChat`, `CompletionScreenText`), plus the raw chat templates a local
-//! server needs when Nook writes the prompt itself (`ChatTemplate`): llama.cpp on the Mac applies those for Nook.
+//! server needs when the app writes the prompt itself (`ChatTemplate`): llama.cpp on the Mac applies those for the Mac app.
 
 use std::sync::LazyLock;
 
@@ -13,7 +13,7 @@ pub struct CompletionContext {
     pub before: String,
     /// The user's own instructions: general, for this app and for this website.
     pub instructions: Vec<String>,
-    /// What Nook knows about the user (Memory): name, work, people.
+    /// What the app knows about the user: name, work, people.
     pub facts: Vec<String>,
     /// Earlier writing of the user, for their style.
     pub samples: Vec<String>,
@@ -245,11 +245,11 @@ pub fn is_chat_model(name: &str, has_template: bool) -> bool {
     !(lower.contains("base") || lower.contains("text") || PT.is_match(&lower))
 }
 
-/// The chat format of a local model, so Nook can write the raw prompt itself with the model's answer already begun.
+/// The chat format of a local model, so the app can write the raw prompt itself with the model's answer already begun.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatTemplate {
-    /// A base model, or one whose format Nook does not know: the prompt is a plain document.
+    /// A base model, or one whose format the app does not know: the prompt is a plain document.
     Document,
     /// `<|im_start|>` (Qwen, many fine-tunes). `think`: the template knows `<think>` (Qwen 3), so an empty one goes first.
     ChatMl { think: bool },

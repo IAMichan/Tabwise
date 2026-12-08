@@ -46,14 +46,14 @@ enum CompletionAdapterTrainer {
             let tokenized = train.compactMap { tokens($0, tokenizer: context.tokenizer) }
             let held = validate.compactMap { tokens($0, tokenizer: context.tokenizer) }
             guard tokenized.count >= CompletionAdapter.minimumExamples * 9 / 10, !held.isEmpty else {
-                throw NookError("Too few examples to train on")
+                throw TabwiseError("Too few examples to train on")
             }
             // Only the projections llama.cpp has a name for (`CompletionAdapter.projections`): a model loaded as a vision model
             // lists whole layers, with gates of its own that the GGUF adapter could not carry.
-            guard let layers = (model as? LoRAModel)?.loraLayers else { throw NookError("This model takes no LoRA") }
+            guard let layers = (model as? LoRAModel)?.loraLayers else { throw TabwiseError("This model takes no LoRA") }
             let names = Set(layers.last?.namedModules().map(\.0) ?? [])
             let keys = CompletionAdapter.projections.keys.filter { names.contains($0) }.sorted()
-            guard !keys.isEmpty else { throw NookError("No known projections to train") }
+            guard !keys.isEmpty else { throw TabwiseError("No known projections to train") }
             _ = try LoRAContainer.from(model: model, configuration: LoRAConfiguration(
                 numLayers: CompletionAdapter.layers,
                 loraParameters: .init(rank: CompletionAdapter.rank, scale: CompletionAdapter.scale, keys: keys)))

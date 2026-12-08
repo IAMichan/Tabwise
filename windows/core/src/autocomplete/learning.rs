@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn sealing_round_trip_and_locked_protection() {
-        let dir = std::env::temp_dir().join(format!("nook-learn-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tabwise-learn-{}", uuid::Uuid::new_v4()));
         let file = dir.join("samples.json");
         let secrets = MemorySecrets::default();
         let key = load_or_create_key(&secrets, std::slice::from_ref(&file)).expect("creates key");

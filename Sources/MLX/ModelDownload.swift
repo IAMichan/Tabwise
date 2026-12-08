@@ -14,9 +14,9 @@ enum ModelDownload {
         return lower.hasSuffix(".safetensors") || lower.hasSuffix(".json") || lower.hasSuffix(".jinja")
     }
 
-    /// Where a model lives once this app downloaded it: Application Support/Nook Autocomplete/Models/<org>--<name>.
+    /// Where a model lives once this app downloaded it: Application Support/Tabwise/Models/<org>--<name>.
     static func directory(for id: String) -> URL {
-        directory(for: id, in: NookPaths.supportDirectory)
+        directory(for: id, in: TabwisePaths.supportDirectory)
     }
 
     /// Where Nook keeps the models its brain downloaded: Application Support/Nook/Models/<org>--<name>. Read only: a model
@@ -156,7 +156,7 @@ enum ModelDownload {
     private static func download(id: String, file: File, to dir: URL, index: Int, counter: ByteCounter) async throws {
         let encoded = file.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? file.path
         guard let url = URL(string: "https://huggingface.co/\(id)/resolve/main/\(encoded)") else {
-            throw NookError("Invalid file in \(id): \(file.path)")
+            throw TabwiseError("Invalid file in \(id): \(file.path)")
         }
         let target = dir.appendingPathComponent(file.path)
         var resumeData: Data?
@@ -216,11 +216,11 @@ enum ModelDownload {
     static func verify(_ url: URL, as file: File) throws {
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
         if file.size > 0, size != file.size {
-            throw NookError("\(file.path) is incomplete: \(size ?? 0) of \(file.size) bytes.")
+            throw TabwiseError("\(file.path) is incomplete: \(size ?? 0) of \(file.size) bytes.")
         }
         guard let expected = file.sha256 else { return }
         guard try sha256(of: url) == expected else {
-            throw NookError("\(file.path) does not match the published file (SHA-256 differs).")
+            throw TabwiseError("\(file.path) does not match the published file (SHA-256 differs).")
         }
     }
 

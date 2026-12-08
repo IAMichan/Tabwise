@@ -65,7 +65,7 @@ enum CompletionAdapter {
         writer.add("adapter.type", .string("lora"))
         writer.add("adapter.lora.alpha", .float(scale * Float(rank)))
         for key in weights.keys.sorted() {
-            guard let name = ggufName(forMLXKey: key), let weight = weights[key] else { throw NookError("Unknown adapter weight \(key)") }
+            guard let name = ggufName(forMLXKey: key), let weight = weights[key] else { throw TabwiseError("Unknown adapter weight \(key)") }
             writer.add(.init(name: name, rows: weight.columns, columns: weight.rows,
                              values: transposed(weight.values, rows: weight.rows, columns: weight.columns)))
         }

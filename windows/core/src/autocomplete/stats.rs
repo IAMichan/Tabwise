@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn files_round_trip() {
-        let dir = std::env::temp_dir().join(format!("nook-ac-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tabwise-ac-{}", uuid::Uuid::new_v4()));
         let file = dir.join("stats.json");
         let mut stats = CompletionStats::default();
         stats.record_shown(date(1));

@@ -7,7 +7,7 @@ use autocomplete_core::secrets::SecretStore;
 
 /// The service name the key is stored under, apart from Nook's own.
 #[cfg(any(windows, target_os = "macos"))]
-pub const SERVICE: &str = "nl.imdigital.nook-autocomplete";
+pub const SERVICE: &str = "nl.imdigital.tabwise";
 
 #[cfg(any(windows, target_os = "macos"))]
 pub struct SystemSecrets;

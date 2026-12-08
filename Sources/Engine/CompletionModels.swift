@@ -2,8 +2,8 @@ import Foundation
 
 /// A GGUF model file on this Mac that autocompletion can run.
 struct CompletionModelFile: Identifiable, Equatable {
-    /// found: another app or tool on this Mac downloaded it; nook: Nook's own models folder; custom: picked by hand.
-    enum Source: Equatable { case found, nook, custom }
+    /// found: another app or tool on this Mac downloaded it; own: the app's own models folder; custom: picked by hand.
+    enum Source: Equatable { case found, own, custom }
 
     let url: URL
     let bytes: Int64
@@ -22,7 +22,7 @@ struct CompletionModelFile: Identifiable, Equatable {
     var sizeText: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 }
 
-/// Finds GGUF language models already on this Mac (downloaded by other apps and tools), so Nook can complete text with a
+/// Finds GGUF language models already on this Mac (downloaded by other apps and tools), so Tabwise can complete text with a
 /// file that is there instead of fetching a second copy. Nothing is copied or changed: a file is only read, in place.
 ///
 /// It looks in the places such apps keep their models: Application Support, Caches, LM Studio's folder and the Hugging Face
@@ -32,12 +32,12 @@ enum CompletionModelLocator {
     /// Model types that cannot write text.
     static let notTextModels: Set<String> = ["bert", "nomic-bert", "jina-bert-v2", "t5encoder", "clip", "wavtokenizer-dec"]
 
-    /// - Parameter ownFolder: the app's own support folder, whose models `nookModels` lists; nil for the real one.
+    /// - Parameter ownFolder: the app's own support folder, whose models `ownModels` lists; nil for the real one.
     static func foundModels(home: URL = FileManager.default.homeDirectoryForCurrentUser, ownFolder: URL? = nil,
                             minimumBytes: Int64 = 50_000_000) -> [CompletionModelFile] {
         let library = home.appendingPathComponent("Library", isDirectory: true)
-        // The app's own models folder is listed by `nookModels`; Nook's (Application Support/Nook) is found like any other.
-        let own = (ownFolder ?? NookPaths.supportDirectory).standardizedFileURL.path
+        // The app's own models folder is listed by `ownModels`; Nook's (Application Support/Nook) is found like any other.
+        let own = (ownFolder ?? TabwisePaths.supportDirectory).standardizedFileURL.path
         let roots: [(URL, Int)] = [
             (library.appendingPathComponent("Application Support", isDirectory: true), 6),
             (library.appendingPathComponent("Caches", isDirectory: true), 5),
@@ -56,7 +56,7 @@ enum CompletionModelLocator {
     }
 
     /// The model file to use: the one the user picked if it is still there, otherwise the best fit for completing text: a
-    /// chat model before a base model before a code model, then one found on this Mac before one Nook downloaded, then the
+    /// chat model before a base model before a code model, then one found on this Mac before one Tabwise downloaded, then the
     /// newest.
     static func resolve(storedPath: String, candidates: [CompletionModelFile]) -> CompletionModelFile? {
         if !storedPath.isEmpty {
@@ -89,9 +89,9 @@ enum CompletionModelLocator {
             .max { ($0.bytes, $0.modified) < ($1.bytes, $1.modified) }
     }
 
-    /// The GGUF files Nook downloaded or the user dropped in its models folder.
-    static func nookModels(in folder: URL) -> [CompletionModelFile] {
-        ggufFiles(in: folder, maxDepth: 1).compactMap { model(at: $0, source: .nook) }.sorted { $0.modified > $1.modified }
+    /// The GGUF files Tabwise downloaded or the user dropped in its models folder.
+    static func ownModels(in folder: URL) -> [CompletionModelFile] {
+        ggufFiles(in: folder, maxDepth: 1).compactMap { model(at: $0, source: .own) }.sorted { $0.modified > $1.modified }
     }
 
     /// A readable GGUF file, or nil.
@@ -199,7 +199,7 @@ enum CompletionSource: Equatable {
     }
 }
 
-/// A model Nook can download for autocomplete when none is on this Mac yet. Mostly base models, which continue text as it goes;
+/// A model Tabwise can download for autocomplete when none is on this Mac yet. Mostly base models, which continue text as it goes;
 /// the chat models get the prompt as a request in their own template (`CompletionChat`) and follow what you reply to closely.
 struct CompletionCatalogModel: Identifiable, Equatable {
     var name: String
@@ -256,7 +256,7 @@ struct CompletionCatalogModel: Identifiable, Equatable {
                                repository: "mradermacher/Qwen3-8B-Base-i1-GGUF", sizeGB: 5.0, minimumMemoryGB: 24, noteKey: "autocomplete.note.best"),
     ]
 
-    /// The best model this Mac runs comfortably. Gemma, because it writes Dutch (Nook's first language) better than Qwen; the
+    /// The best model this Mac runs comfortably. Gemma, because it writes Dutch (the language it was first made for) better than Qwen; the
     /// chat models where there is room for them (see `CompletionModelLocator.suitability`).
     static func recommended(memoryGB: Int) -> CompletionCatalogModel {
         let name = memoryGB >= 24 ? "Gemma 4 E4B Instruct" : memoryGB >= 16 ? "Gemma 4 E2B Instruct" : "Gemma 3 1B"

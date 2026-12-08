@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 /// The writing samples and turned-down phrases autocomplete learns from are the user's own words: on disk they are encrypted
-/// (AES-GCM, 256-bit) with a key that lives in the Keychain (Nook's vault), so a copy of the folder or a backup reads as noise.
+/// (AES-GCM, 256-bit) with a key that lives in the Keychain (under the app's own service), so a copy of the folder or a backup reads as noise.
 /// The statistics are counts only and stay plain.
 enum CompletionSealing {
     /// Starts every sealed file, so an older plain file is told apart (and sealed at the next save).

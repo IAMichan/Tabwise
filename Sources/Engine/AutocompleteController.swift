@@ -24,7 +24,7 @@ final class AutocompleteController: ObservableObject {
     }
 
     @Published private(set) var state: State = .off
-    /// GGUF models found on this Mac and Nook's own, newest first.
+    /// GGUF models found on this Mac and Tabwise's own, newest first.
     @Published private(set) var candidates: [CompletionModelFile] = []
     @Published private(set) var activeModel: CompletionSource?
     /// The lighter model this Mac has for the battery (see `CompletionPower.lighterModel`), whether or not it runs now.
@@ -88,7 +88,7 @@ final class AutocompleteController: ObservableObject {
     private let overlay = GhostOverlay()
     private let builder = PromptBuilder()
     /// Accessibility answers can take tens of milliseconds: reading happens here, not on the main thread.
-    private let readQueue = DispatchQueue(label: "nl.imdigital.nook.autocomplete.read", qos: .userInteractive)
+    private let readQueue = DispatchQueue(label: "nl.imdigital.tabwise.read", qos: .userInteractive)
     /// Goes up with everything the user does; results of older reads are dropped.
     private var readToken = 0
 
@@ -108,9 +108,9 @@ final class AutocompleteController: ObservableObject {
     /// `placed`).
     private var lastCaret: (field: String, frame: CGRect?, before: String, caret: CGRect, fontName: String?, fontSize: CGFloat?,
                             textColor: CompletionTextColor?)?
-    /// What Nook typed last, behind which text, in which app: to check the app took all of it in (see `repairDroppedCharacters`).
+    /// What Tabwise typed last, behind which text, in which app: to check the app took all of it in (see `repairDroppedCharacters`).
     private var lastTyped: (app: String?, base: String, text: String)?
-    /// Apps that take only the first character of each key event Nook sends: typed into one character at a time. Remembered
+    /// Apps that take only the first character of each key event Tabwise sends: typed into one character at a time. Remembered
     /// across launches.
     private var oneByOneApps = Set(UserDefaults.standard.stringArray(forKey: AutocompleteController.oneByOneKey) ?? [])
     private static let oneByOneKey = "autocomplete.typeOneByOne"
@@ -133,10 +133,10 @@ final class AutocompleteController: ObservableObject {
     private var windowWork: DispatchWorkItem?
     /// How long the field's text was at the last prompt (same key as `fieldContext`): much shorter means a message was sent.
     private var fieldLength: (key: String, length: Int)?
-    /// The clipboard's change count and when Nook first saw it: only something copied in the last minutes says anything
+    /// The clipboard's change count and when Tabwise first saw it: only something copied in the last minutes says anything
     /// about what is being written.
     private var clipboardSeen: (count: Int, date: Date)?
-    private let windowQueue = DispatchQueue(label: "nl.imdigital.nook.autocomplete.window", qos: .utility)
+    private let windowQueue = DispatchQueue(label: "nl.imdigital.tabwise.window", qos: .utility)
     private var alternatives: [String]? { didSet { publishTapState() } }
     private var refreshWork: DispatchWorkItem?
     private var warmWork: DispatchWorkItem?
@@ -183,7 +183,7 @@ final class AutocompleteController: ObservableObject {
 
     private var keyTap: AutocompleteKeyTap?
     private var hotKeys: AutocompleteHotKeys?
-    /// Key window changes (whether keys typed in Nook are its own) and settings or pauses, for the key tap's state.
+    /// Key window changes (whether keys typed in Tabwise are its own) and settings or pauses, for the key tap's state.
     private var tapStateObservers: [NSObjectProtocol] = []
     private var storeObserver: AnyCancellable?
     /// The battery, Low Power Mode, heat and the battery settings, as `power`.
@@ -254,7 +254,7 @@ final class AutocompleteController: ObservableObject {
         Task {
             let folder = AutocompleteStore.modelsFolder
             let found = await Task.detached(priority: .utility) {
-                CompletionModelLocator.foundModels() + CompletionModelLocator.nookModels(in: folder)
+                CompletionModelLocator.foundModels() + CompletionModelLocator.ownModels(in: folder)
             }.value
             // A scan that started before a file was deleted still lists it.
             candidates = found.filter { FileManager.default.fileExists(atPath: $0.url.path) }
@@ -289,8 +289,8 @@ final class AutocompleteController: ObservableObject {
         if !trusted { waitForTrust() }
     }
 
-    /// The "Allow" button. Asking macOS first is what puts Nook in the list in System Settings; opening the pane alone shows a
-    /// list without Nook in it. With Accessibility granted and still no key tap, the missing one is Input Monitoring.
+    /// The "Allow" button. Asking macOS first is what puts Tabwise in the list in System Settings; opening the pane alone shows a
+    /// list without Tabwise in it. With Accessibility granted and still no key tap, the missing one is Input Monitoring.
     func openAccessibilitySettings() {
         if AXIsProcessTrusted() {
             if !CGRequestListenEventAccess() { SystemPermission.inputMonitoring.openSettings() }
@@ -305,7 +305,7 @@ final class AutocompleteController: ObservableObject {
     /// Writes the last field's text as a sample (at quit).
     func flush() { commitSample() }
 
-    /// Until macOS trusts Nook there is no key tap: check every 2 s and start once it does.
+    /// Until macOS trusts Tabwise there is no key tap: check every 2 s and start once it does.
     private func waitForTrust() {
         trustTask?.cancel()
         trustTask = Task { @MainActor [weak self] in
@@ -318,7 +318,7 @@ final class AutocompleteController: ObservableObject {
     }
 
     /// As Cotypist: a key tap that only listens (see `AutocompleteKeyTap`), and the keys autocomplete takes as hot keys
-    /// registered from `tapGate` (see `AutocompleteHotKeys`). No key the user types ever waits for Nook.
+    /// registered from `tapGate` (see `AutocompleteHotKeys`). No key the user types ever waits for Tabwise.
     private func start() -> Bool {
         guard keyTap == nil else { return true }
         let newTap = AutocompleteKeyTap { [weak self] event in
@@ -401,7 +401,7 @@ final class AutocompleteController: ObservableObject {
     private func appChanged(_ app: NSRunningApplication?) {
         let own = app?.processIdentifier == ProcessInfo.processInfo.processIdentifier
         if let app, !own { readQueue.async { AutocompleteField.wake(app) } }
-        // Nook's own fields are read through AppKit (see `AutocompleteField.readOwn`), not watched through accessibility.
+        // Tabwise's own fields are read through AppKit (see `AutocompleteField.readOwn`), not watched through accessibility.
         fieldObserver.watch(own ? nil : app?.processIdentifier)
         store.offUntilSwitch = nil
         forcedApp = nil
@@ -420,7 +420,7 @@ final class AutocompleteController: ObservableObject {
 
     // MARK: State
 
-    /// The app the keys go to. A Nook panel can take keys without making Nook the front app (the notch): then it is Nook.
+    /// The app the keys go to. A Tabwise window can take keys without making Tabwise the front app: then it is Tabwise.
     private var frontApp: NSRunningApplication? {
         NSApp.keyWindow != nil ? NSRunningApplication.current : NSWorkspace.shared.frontmostApplication
     }
@@ -429,11 +429,11 @@ final class AutocompleteController: ObservableObject {
     /// A key recorder in Settings is waiting for keys: they are all its own, none goes to autocomplete.
     var recordingKeys = 0 { didSet { publishTapState() } }
 
-    /// In Nook itself, only while a text view to write in has the focus (see `AutocompleteField.ownTextView`): every other key
-    /// (a shortcut, a key recorder) stays Nook's.
+    /// In Tabwise itself, only while a text view to write in has the focus (see `AutocompleteField.ownTextView`): every other key
+    /// (a shortcut, a key recorder) stays Tabwise's.
     private var ownFieldFocused: Bool { recordingKeys == 0 && standAsideReasons.isEmpty && AutocompleteField.ownTextView() != nil }
 
-    /// Why autocomplete leaves Nook's focused field alone: a composer suggests in it itself (`ComposerCompleter`), or shows
+    /// Why autocomplete leaves Tabwise's focused field alone: a composer suggests in it itself (`ComposerCompleter`), or shows
     /// grey text of its own there (`ComposerInlineGhost`). Then no suggestion of autocomplete's beside it, and Tab and Escape
     /// stay with the composer.
     private var standAsideReasons = Set<String>()
@@ -447,7 +447,7 @@ final class AutocompleteController: ObservableObject {
         publishTapState()
     }
 
-    /// Whether autocomplete itself suggests in Nook's own fields right now: on, allowed and with a model, not paused. A
+    /// Whether autocomplete itself suggests in Tabwise's own fields right now: on, allowed and with a model, not paused. A
     /// composer that writes with autocomplete's model then leaves the rest of the sentence to it (`ComposerCompleter.handsOver`),
     /// so it gets everything that makes autocomplete fast (suggestions remembered and written ahead, the first words at once,
     /// the prompt read in before the first letter) and the two never wait on each other's model.
@@ -468,7 +468,7 @@ final class AutocompleteController: ObservableObject {
         if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
             guard ownFieldFocused else { return false }
         } else if let bundleID, ScreenReader.excludedBundles.contains(bundleID) {
-            // An app Nook never reads (a password manager, or one picked in Settings › Privacy) gets no suggestions either.
+            // An app Tabwise never reads (a password manager, or one picked in Settings › Privacy) gets no suggestions either.
             return false
         }
         if forcedApp == app.processIdentifier { return !power.paused }
@@ -477,7 +477,7 @@ final class AutocompleteController: ObservableObject {
     }
 
     /// Whether the `suggestNow` key can turn suggestions on in the focused field of `app`, where they are off: never in a
-    /// password manager, an app Nook does not read, under Secure Input, or with nothing to suggest with.
+    /// password manager, an app Tabwise does not read, under Secure Input, or with nothing to suggest with.
     private func canForce(in app: NSRunningApplication?) -> Bool {
         guard let app, prefs.enabled, prefs.suggestNow != nil, !IsSecureEventInputEnabled(), activeModel != nil, !power.paused else { return false }
         if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { return ownFieldFocused }
@@ -524,7 +524,7 @@ final class AutocompleteController: ObservableObject {
         let app = frontApp
         let bundleID = app?.bundleIdentifier
         var gate = CompletionKeyGate()
-        gate.keysStayWithNook = ownAppInFront && !ownFieldFocused
+        gate.keysStayWithApp = ownAppInFront && !ownFieldFocused
         gate.active = isActive(in: app)
         gate.appKnown = bundleID != nil
         gate.leaveTab = prefs.app(bundleID).leaveTab
@@ -582,7 +582,7 @@ final class AutocompleteController: ObservableObject {
             scheduleWarm(after: 0.3)
             // Perhaps another conversation in the same window: nothing about the field says so.
             scheduleWindowRead(after: Self.clickReadDelay)
-            // A click in Nook may have moved the focus to or from one of its text views.
+            // A click in Tabwise may have moved the focus to or from one of its text views.
             if ownAppInFront { DispatchQueue.main.async { MainActor.assumeIsolated { self.publishTapState() } } }
         }
     }
@@ -599,7 +599,7 @@ final class AutocompleteController: ObservableObject {
     }
 
     private func handle(_ key: Key) -> Bool {
-        // In Nook only while writing in one of its text views: the shortcut recorders in Settings must see every key.
+        // In Tabwise only while writing in one of its text views: the shortcut recorders in Settings must see every key.
         if ownAppInFront, !ownFieldFocused { dismiss(); return false }
         let app = frontApp
         let bundleID = app?.bundleIdentifier
@@ -810,7 +810,7 @@ final class AutocompleteController: ObservableObject {
         completer?.cancel()
         proposal = nil
         alternatives = nil
-        // Whatever Nook typed is no longer what the field is checked against.
+        // Whatever Tabwise typed is no longer what the field is checked against.
         lastTyped = nil
         overlay.hide()
     }
@@ -841,7 +841,7 @@ final class AutocompleteController: ObservableObject {
                                                  commandLike: !key.flags.intersection([.maskCommand, .maskControl]).isEmpty) {
             expected = (last.snapshot.before, next)
         } else {
-            // Nook typed something, or the key did something else: the field's text is unknown until it is read again.
+            // Tabwise typed something, or the key did something else: the field's text is unknown until it is read again.
             lastRead = nil
         }
         // A key that goes along with what the model is writing leaves that work running.
@@ -877,7 +877,7 @@ final class AutocompleteController: ObservableObject {
         let pid = app.processIdentifier
         let checkCode = CompletionPreferences.proseOnly.contains(app.bundleIdentifier ?? "")
         if pid == ProcessInfo.processInfo.processIdentifier {
-            // Nook itself: AppKit answers on the main thread, after the key just typed has been handled.
+            // Tabwise itself: AppKit answers on the main thread, after the key just typed has been handled.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard token == self.readToken else { return }
@@ -962,7 +962,7 @@ final class AutocompleteController: ObservableObject {
         AutocompleteTyper.type(text, mode: insertMode(bundleID))
     }
 
-    /// When the app took in only part of what Nook just typed (it reads one character per key event), deletes that part and
+    /// When the app took in only part of what Tabwise just typed (it reads one character per key event), deletes that part and
     /// types it again one character at a time, and from now on always types into that app that way. True when it did.
     private func repairDroppedCharacters(_ snapshot: AutocompleteFieldSnapshot?, in app: NSRunningApplication) -> Bool {
         guard let typed = lastTyped, let snapshot, let bundleID = app.bundleIdentifier, typed.app == bundleID, insertMode(bundleID) == .keys,
@@ -1153,7 +1153,7 @@ final class AutocompleteController: ObservableObject {
             return
         }
 
-        // Text Nook just typed itself is the model's own spelling: no need to check it.
+        // Text Tabwise just typed itself is the model's own spelling: no need to check it.
         if prefs.typos, !continuing, let fix = AutocompleteTypos.fix(for: snapshot.before, known: typoKnown),
            prefs.showTypoFixes || !fix.typedOn {
             // Never build a suggestion on a likely typo.
@@ -1219,7 +1219,7 @@ final class AutocompleteController: ObservableObject {
         // Still running: the next key can go along with it too.
         if flight == nil || flight?.done == true { upcoming = nil }
         asking = (token, false, continuing)
-        // Where each suggestion came from and how long it took, to see where the time goes (Console: subsystem nl.imdigital.nook,
+        // Where each suggestion came from and how long it took, to see where the time goes (Console: subsystem nl.imdigital.tabwise,
         // category autocomplete, "served from"). Cold: the model was not in memory yet.
         let started = DispatchTime.now().uptimeNanoseconds
         let path = ahead != nil ? "written ahead" : completer == nil ? "model (cold)" : "model"
@@ -1421,7 +1421,7 @@ final class AutocompleteController: ObservableObject {
             input.fieldHint = snapshot.placeholder
             input.site = snapshot.site
         }
-        // Nook never reads its own windows (see `ScreenReader.excludedBundles`).
+        // Tabwise never reads its own windows (see `ScreenReader.excludedBundles`).
         if prefs.screenContext, bundleID != nil, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             if let read = windowText, read.key == key, let text = read.text, !text.isEmpty { input.screenText = text }
             if windowText?.key != key || windowText?.stale == true { readWindow(key: key, app: app, snapshot: snapshot) }
@@ -1659,7 +1659,7 @@ final class AutocompleteController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
-    /// Words to pick by number: for the selected word, or, without a selection, instead of the word Nook would suggest next.
+    /// Words to pick by number: for the selected word, or, without a selection, instead of the word Tabwise would suggest next.
     /// - Parameter selectionOnly: only for a selected word (shown by itself after selecting, not after every click).
     private func showAlternatives(selectionOnly: Bool = false) {
         guard let app = frontApp, isActive(in: app) else { return }

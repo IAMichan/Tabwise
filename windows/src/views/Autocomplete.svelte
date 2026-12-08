@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Settings pages: complete sentences as you type, in any app (Autocomplete Anywhere on the Mac). Pages: General,
   // Apps, Style and context, Playground and Statistics. Off by default, and always with a model on this computer.
-  import { nook } from "../lib/state.svelte";
+  import { appState } from "../lib/state.svelte";
   import {
     autocomplete, autocompleteEvents, appRule, cleanSite, offByDefault, siteEnabled, siteRule,
     withAppRule, withSiteRule, withoutSiteRule,
@@ -17,9 +17,9 @@
   /// The page this shows (`AutocompleteSettingsSection(page:)` on the Mac).
   let { part: tab }: { part: Tab } = $props();
 
-  const s = $derived(nook.settings!);
+  const s = $derived(appState.settings!);
   const ac = $derived(s.autocomplete);
-  const info = $derived(nook.info);
+  const info = $derived(appState.info);
   let view = $state<AutocompleteView | null>(null);
   let status = $state<AutocompleteStatus | null>(null);
   let models = $state<string[]>([]);
@@ -70,20 +70,20 @@
   });
 
   async function save(patch: Partial<AutocompleteSettings>) {
-    await nook.saveSettings({ autocomplete: { ...ac, ...patch } });
+    await appState.saveSettings({ autocomplete: { ...ac, ...patch } });
     view = await autocomplete.view();
   }
 
   async function saveRule(id: string, patch: Partial<AppRule>) {
-    await nook.saveSettings({ autocomplete: withAppRule(ac, id, { ...appRule(ac, id), ...patch }) });
+    await appState.saveSettings({ autocomplete: withAppRule(ac, id, { ...appRule(ac, id), ...patch }) });
   }
 
   async function saveSiteRule(site: string, patch: Partial<SiteRule>) {
-    await nook.saveSettings({ autocomplete: withSiteRule(ac, site, { ...siteRule(ac, site), ...patch }) });
+    await appState.saveSettings({ autocomplete: withSiteRule(ac, site, { ...siteRule(ac, site), ...patch }) });
   }
 
   async function removeSite(site: string) {
-    await nook.saveSettings({ autocomplete: withoutSiteRule(ac, site) });
+    await appState.saveSettings({ autocomplete: withoutSiteRule(ac, site) });
     if (openSite === site) openSite = null;
     if (confirmRemoveSite === site) confirmRemoveSite = null;
   }
@@ -446,8 +446,8 @@
   </div>
   <p class="faint note">
     {tr(
-      "Alles blijft op deze computer: de tekst gaat alleen naar het model hier en wordt niet bewaard. Wachtwoordvelden worden nooit gelezen, en in apps met meer rechten en op het beveiligde bureaublad doet Nook Autocomplete niets. Iets dat op een kaartnummer, IBAN, BSN of sleutel lijkt wordt eerst weggehaald.",
-      "Everything stays on this computer: the text only goes to the model here and isn't kept. Password fields are never read, and Nook Autocomplete does nothing in apps with more rights or on the secure desktop. Anything that looks like a card number, IBAN, social security number or key is removed first.",
+      "Alles blijft op deze computer: de tekst gaat alleen naar het model hier en wordt niet bewaard. Wachtwoordvelden worden nooit gelezen, en in apps met meer rechten en op het beveiligde bureaublad doet Tabwise niets. Iets dat op een kaartnummer, IBAN, BSN of sleutel lijkt wordt eerst weggehaald.",
+      "Everything stays on this computer: the text only goes to the model here and isn't kept. Password fields are never read, and Tabwise does nothing in apps with more rights or on the secure desktop. Anything that looks like a card number, IBAN, social security number or key is removed first.",
     )}
   </p>
 
@@ -460,7 +460,7 @@
     <label class="row">
       <span>
         {tr("Leren van wat je schrijft", "Learn from what you write")}<br />
-        <small class="faint">{tr("Nook Autocomplete onthoudt zinnen die je vaak schrijft en hoe je schrijft. Alles blijft versleuteld op deze computer.", "Nook Autocomplete remembers phrases you write often and how you write. Everything stays encrypted on this computer.")}</small>
+        <small class="faint">{tr("Tabwise onthoudt zinnen die je vaak schrijft en hoe je schrijft. Alles blijft versleuteld op deze computer.", "Tabwise remembers phrases you write often and how you write. Everything stays encrypted on this computer.")}</small>
       </span>
       <input type="checkbox" role="switch" checked={ac.learn !== false} onchange={(e) => save({ learn: e.currentTarget.checked })} />
     </label>
@@ -596,7 +596,7 @@
       {/each}
     </div>
   {/if}
-  <p class="faint note">{tr("Nook Autocomplete telt alleen hoe vaak: nooit wat je typte.", "Nook Autocomplete only counts how often: never what you typed.")}</p>
+  <p class="faint note">{tr("Tabwise telt alleen hoe vaak: nooit wat je typte.", "Tabwise only counts how often: never what you typed.")}</p>
   {#if confirmReset}
     <div class="inline">
       <span>{tr("Alle statistiek op nul zetten?", "Reset all statistics to zero?")}</span>

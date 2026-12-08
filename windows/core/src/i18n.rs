@@ -41,16 +41,16 @@ pub const CATALOG: &[Row] = &[
         "{name} aún no tiene ningún modelo. Descarga uno en {name}, por ejemplo Qwen 3 (4B).",
     ),
     (
-        "Windows did not let Nook Autocomplete type (an app with more rights has the focus).",
-        "Windows hat Nook Autocomplete nicht tippen lassen (eine App mit mehr Rechten hat den Fokus).",
-        "Windows n'a pas laissé Nook Autocomplete taper (une app avec plus de droits a le focus).",
-        "Windows no dejó escribir a Nook Autocomplete (una app con más permisos tiene el foco).",
+        "Windows did not let Tabwise type (an app with more rights has the focus).",
+        "Windows hat Tabwise nicht tippen lassen (eine App mit mehr Rechten hat den Fokus).",
+        "Windows n'a pas laissé Tabwise taper (une app avec plus de droits a le focus).",
+        "Windows no dejó escribir a Tabwise (una app con más permisos tiene el foco).",
     ),
     (
-        "Windows did not let Nook Autocomplete follow the keys: {error}",
-        "Windows hat Nook Autocomplete die Tasten nicht verfolgen lassen: {error}",
-        "Windows n'a pas laissé Nook Autocomplete suivre les touches : {error}",
-        "Windows no dejó que Nook Autocomplete siguiera las teclas: {error}",
+        "Windows did not let Tabwise follow the keys: {error}",
+        "Windows hat Tabwise die Tasten nicht verfolgen lassen: {error}",
+        "Windows n'a pas laissé Tabwise suivre les touches : {error}",
+        "Windows no dejó que Tabwise siguiera las teclas: {error}",
     ),
     (
         "{name} is not running. Start it, or choose another server in Settings.",
@@ -81,16 +81,11 @@ pub const CATALOG: &[Row] = &[
     ("Pause for an Hour", "Eine Stunde pausieren", "Mettre en pause une heure", "Pausar una hora"),
     ("Resume", "Fortsetzen", "Reprendre", "Reanudar"),
     ("Settings…", "Einstellungen …", "Réglages…", "Ajustes…"),
-    ("Quit Nook Autocomplete", "Nook Autocomplete beenden", "Quitter Nook Autocomplete", "Salir de Nook Autocomplete"),
-    ("Nook Autocomplete Settings", "Einstellungen für Nook Autocomplete", "Réglages de Nook Autocomplete", "Ajustes de Nook Autocomplete"),
-    (
-        "Nook Autocomplete · {n} words today",
-        "Nook Autocomplete · {n} Wörter heute",
-        "Nook Autocomplete · {n} mots aujourd'hui",
-        "Nook Autocomplete · {n} palabras hoy",
-    ),
-    ("Nook Autocomplete · paused", "Nook Autocomplete · pausiert", "Nook Autocomplete · en pause", "Nook Autocomplete · en pausa"),
-    ("Nook Autocomplete · off", "Nook Autocomplete · aus", "Nook Autocomplete · désactivé", "Nook Autocomplete · desactivado"),
+    ("Quit Tabwise", "Tabwise beenden", "Quitter Tabwise", "Salir de Tabwise"),
+    ("Tabwise Settings", "Einstellungen für Tabwise", "Réglages de Tabwise", "Ajustes de Tabwise"),
+    ("Tabwise · {n} words today", "Tabwise · {n} Wörter heute", "Tabwise · {n} mots aujourd'hui", "Tabwise · {n} palabras hoy"),
+    ("Tabwise · paused", "Tabwise · pausiert", "Tabwise · en pause", "Tabwise · en pausa"),
+    ("Tabwise · off", "Tabwise · aus", "Tabwise · désactivé", "Tabwise · desactivado"),
 ];
 
 /// The text for `code` from its Dutch and English source; German, French and Spanish from the catalog, else English.

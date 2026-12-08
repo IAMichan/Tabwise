@@ -59,7 +59,7 @@ enum AgentCLI {
     /// Writes the answer to `prompt` with the subscription's agent; nil when it is not installed, failed or took too long.
     static func answer(_ provider: AIProvider, model: String, prompt: String) async -> String? {
         guard let command = provider.cliCommand, let executable = await AgentLocator.shared.path(command) else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nook-autocomplete-\(UUID().uuidString)", isDirectory: true)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tabwise-\(UUID().uuidString)", isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                          attributes: [.posixPermissions: 0o700])) != nil else { return nil }
         defer { try? FileManager.default.removeItem(at: folder) }

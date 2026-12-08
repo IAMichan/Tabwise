@@ -48,7 +48,7 @@ final class AutocompleteTests: XCTestCase {
     // MARK: Finding models on this Mac
 
     private func makeHome() throws -> URL {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("nook-ac-\(UUID().uuidString)")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("tabwise-ac-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: home) }
         return home
@@ -57,7 +57,7 @@ final class AutocompleteTests: XCTestCase {
     func testFindsTextModelsOnThisMac() throws {
         let home = try makeHome()
         let models = home.appendingPathComponent("Library/Application Support/SomeWriter/Models", isDirectory: true)
-        let own = home.appendingPathComponent("Library/Application Support/Nook Autocomplete", isDirectory: true)
+        let own = home.appendingPathComponent("Library/Application Support/Tabwise", isDirectory: true)
         let mine = own.appendingPathComponent("Autocomplete/Models", isDirectory: true)
         let nook = home.appendingPathComponent("Library/Application Support/Nook/Autocomplete/Models", isDirectory: true)
         let studio = home.appendingPathComponent(".lmstudio/models/qwen", isDirectory: true)
@@ -127,14 +127,14 @@ final class AutocompleteTests: XCTestCase {
         XCTAssertTrue(CompletionCatalogModel.catalog.allSatisfy { $0.url.absoluteString.hasPrefix("https://huggingface.co/") && $0.fileName.hasSuffix(".gguf") })
     }
 
-    func testNookModelsAndResolveOrder() throws {
+    func testOwnModelsAndResolveOrder() throws {
         let home = try makeHome()
         let folder = home.appendingPathComponent("Models", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try sampleGGUF().write(to: folder.appendingPathComponent("own.gguf"))
-        let own = CompletionModelLocator.nookModels(in: folder)
-        XCTAssertEqual(own.map(\.source), [.nook])
-        XCTAssertEqual(CompletionModelLocator.resolve(storedPath: "", candidates: own)?.source, .nook)
+        let own = CompletionModelLocator.ownModels(in: folder)
+        XCTAssertEqual(own.map(\.source), [.own])
+        XCTAssertEqual(CompletionModelLocator.resolve(storedPath: "", candidates: own)?.source, .own)
     }
 
     // MARK: Suggestions
@@ -969,7 +969,7 @@ final class AutocompleteTests: XCTestCase {
         func file(_ name: String, _ source: CompletionModelFile.Source = .found) -> CompletionModelFile {
             CompletionModelFile(url: URL(fileURLWithPath: "/models/\(name)"), bytes: 1, modified: Date(), info: nil, source: source)
         }
-        let chat = file("gemma-4-E4B-it.i1-Q4_K_M.gguf", .nook)
+        let chat = file("gemma-4-E4B-it.i1-Q4_K_M.gguf", .own)
         let coder = file("qwen2.5-coder-1.5b-instruct.gguf")
         let base = file("gemma-4-E4B.i1-Q4_K_M.gguf")
         let pretrained = file("gemma-3-1b-pt.i1-Q4_K_M.gguf")

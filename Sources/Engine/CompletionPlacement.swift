@@ -64,9 +64,9 @@ enum CompletionPlacement {
         return CGRect(x: x, y: last.minY, width: 0, height: last.height)
     }
 
-    /// After Nook typed `typed` behind `base`, the field shows `actual`: when the app took in only some of its characters (it
+    /// After Tabwise typed `typed` behind `base`, the field shows `actual`: when the app took in only some of its characters (it
     /// reads one character per key event), how many to delete before typing it again one by one. Nil when it all arrived, or
-    /// the text changed in another way (autocorrect, smart quotes, the user), which is not Nook's to undo.
+    /// the text changed in another way (autocorrect, smart quotes, the user), which is not Tabwise's to undo.
     static func droppedCharacters(typed: String, base: String, actual: String) -> Int? {
         guard actual.hasPrefix(base) else { return nil }
         let got = actual.dropFirst(base.count)

@@ -72,15 +72,15 @@ final class CompletionKeyGateTests: XCTestCase {
         let shortcut = CompletionShortcut(keyCode: aKey, modifiers: CompletionShortcut.command | CompletionShortcut.option, label: "⌘⌥A")
         gate.toggleAll = shortcut
         XCTAssertEqual(gate.hotKeys(), [.init(code: aKey, modifiers: shortcut.modifiers)])
-        gate.keysStayWithNook = true
+        gate.keysStayWithApp = true
         XCTAssertEqual(gate.hotKeys(), [])
     }
 
-    func testInactiveOrNooksOwnKeysAreNeverSwallowed() {
+    func testInactiveOrOwnKeysAreNeverSwallowed() {
         XCTAssertFalse(makeGate(.completion, active: false).swallows(key(tab, 0, "\t")))
         var gate = makeGate(.completion)
         gate.toggleAll = CompletionShortcut(keyCode: aKey, modifiers: CompletionShortcut.command | CompletionShortcut.option, label: "⌘⌥A")
-        gate.keysStayWithNook = true
+        gate.keysStayWithApp = true
         XCTAssertFalse(gate.swallows(key(tab, 0, "\t")))
         XCTAssertFalse(gate.swallows(key(aKey, CompletionShortcut.command | CompletionShortcut.option, "a")))
     }

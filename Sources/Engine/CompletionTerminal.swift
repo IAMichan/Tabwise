@@ -4,7 +4,7 @@ import Foundation
 /// Code, Codex, Gemini CLI, OpenCode…), where the user writes prose to the agent. Like Cotypist: only when such a prompt is on
 /// screen, and only the text typed into it, without the frame, the status lines or the placeholder around it.
 enum CompletionTerminal {
-    /// Terminals whose text Nook can read through Accessibility, or may some day (Ghostty, kitty, Alacritty and WezTerm do not
+    /// Terminals whose text Tabwise can read through Accessibility, or may some day (Ghostty, kitty, Alacritty and WezTerm do not
     /// give their text yet; Warp does not give the cursor).
     static let apps: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",

@@ -15,7 +15,7 @@ struct CompletionKeyPress: Equatable {
 
 /// Which keys autocomplete takes from the app in the state it is in: what is on screen, the accept keys, the shortcuts.
 /// `hotKeys` are the keys the controller registers as system hot keys for that state (see `AutocompleteHotKeys`), so macOS
-/// keeps them from the app without any key waiting for Nook; `swallows` gives the same answer for one key press as the
+/// keeps them from the app without any key waiting for Tabwise; `swallows` gives the same answer for one key press as the
 /// controller's own key handling (`AutocompleteController.handle`).
 struct CompletionKeyGate: Equatable {
     /// A key code with `CompletionShortcut` modifier bits, as a hot key is registered.
@@ -36,8 +36,8 @@ struct CompletionKeyGate: Equatable {
         case emoji(nameLength: Int, cells: [CGRect])
     }
 
-    /// Nook is in front and none of its text views has the focus (a shortcut recorder in Settings): every key is Nook's own.
-    var keysStayWithNook = false
+    /// Tabwise is in front and none of its text views has the focus (a shortcut recorder in Settings): every key is Tabwise's own.
+    var keysStayWithApp = false
     /// Autocomplete works in the front app (see `AutocompleteController.isActive`). Secure Input is checked by the tap itself.
     var active = false
     /// The front app has a bundle id (the per-app pause shortcut needs one).
@@ -66,7 +66,7 @@ struct CompletionKeyGate: Equatable {
 
     /// True when `key` must not reach the app. Mirrors `AutocompleteController.handle(_:)`.
     func swallows(_ key: CompletionKeyPress) -> Bool {
-        if keysStayWithNook { return false }
+        if keysStayWithApp { return false }
         if key.matches(toggleAll) { return true }
         if appKnown, key.matches(toggleApp) { return true }
         if key.matches(alternatives) { return true }
@@ -98,7 +98,7 @@ struct CompletionKeyGate: Equatable {
     /// (as Cotypist does: Tab is the app's again as soon as no suggestion is on screen). A number key is registered with and
     /// without Shift, since some layouts need Shift for digits; whether it typed a number is checked when it is pressed.
     func hotKeys() -> Set<HotKey> {
-        guard !keysStayWithNook else { return [] }
+        guard !keysStayWithApp else { return [] }
         var keys = Set<HotKey>()
         func add(_ shortcut: CompletionShortcut?) {
             if let shortcut { keys.insert(HotKey(code: shortcut.keyCode, modifiers: shortcut.modifiers)) }

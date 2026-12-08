@@ -1,6 +1,6 @@
 import Foundation
 
-/// Halving with time, the one formula every fading count in Nook uses.
+/// Halving with time, the one formula every fading count in Tabwise uses.
 enum Decay {
     /// `value` after `elapsed` seconds, halving every `halfLife`. Time running backwards (a clock change) fades nothing.
     static func value(_ value: Double, elapsed: TimeInterval, halfLife: TimeInterval) -> Double {
@@ -12,8 +12,8 @@ enum Decay {
 /// Counts that fade: every point loses half its weight each `halfLife`, so what happened lately counts more than what
 /// happened long ago ("frecency"). A key can also gather negative evidence (a dismissal, a rejection), weighed by
 /// `negativeWeight` against the positive. Memory strength, the emoji you use, the sessions you open, the phrases you
-/// write and the feedback on Nook's notices all fade this way; each keeps its own half-life.
-/// Foundation only; tested in Tests/NookTests/DecayedCounterTests.swift.
+/// write and the feedback on Tabwise's notices all fade this way; each keeps its own half-life.
+/// Foundation only; tested in Tests/DecayedCounterTests.swift.
 struct DecayedCounter<Key: Hashable & Codable & Sendable>: Codable, Equatable, Sendable {
     /// One key's points, as they stood at `last`.
     struct Entry: Codable, Equatable, Sendable {

@@ -1,4 +1,4 @@
-//! The platform-free core of Nook Autocomplete for Windows: everything that decides what to suggest, without the
+//! The platform-free core of Tabwise for Windows: everything that decides what to suggest, without the
 //! keyboard hook, the field reader or the windows (those live in `src-tauri`).
 //!
 //! - [`autocomplete`]: suggestions, prompts, settings, learning, statistics, emoji and the model engine.
@@ -21,4 +21,4 @@ pub mod secrets;
 pub mod settings;
 pub mod text;
 
-pub use error::{NookError, Result};
+pub use error::{Result, TabwiseError};

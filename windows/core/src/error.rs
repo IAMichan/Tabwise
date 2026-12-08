@@ -3,38 +3,38 @@
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NookError(pub String);
+pub struct TabwiseError(pub String);
 
-impl NookError {
+impl TabwiseError {
     pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
 
-impl fmt::Display for NookError {
+impl fmt::Display for TabwiseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for NookError {}
+impl std::error::Error for TabwiseError {}
 
-impl From<String> for NookError {
+impl From<String> for TabwiseError {
     fn from(message: String) -> Self {
         Self(message)
     }
 }
 
-impl From<NookError> for String {
-    fn from(error: NookError) -> Self {
+impl From<TabwiseError> for String {
+    fn from(error: TabwiseError) -> Self {
         error.0
     }
 }
 
-pub type Result<T> = std::result::Result<T, NookError>;
+pub type Result<T> = std::result::Result<T, TabwiseError>;
 
-/// `nook_err!("{} is not running.", name)`.
+/// `tabwise_err!("{} is not running.", name)`.
 #[macro_export]
-macro_rules! nook_err {
-    ($($arg:tt)*) => { $crate::error::NookError(format!($($arg)*)) };
+macro_rules! tabwise_err {
+    ($($arg:tt)*) => { $crate::error::TabwiseError(format!($($arg)*)) };
 }

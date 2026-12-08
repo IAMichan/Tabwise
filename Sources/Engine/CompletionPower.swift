@@ -2,7 +2,7 @@ import Foundation
 
 /// How much model work autocomplete does right now (Settings › Autocomplete › On battery). Plugged in, the model starts on
 /// every key and also writes ahead: the next suggestion, the other ways the text could go on, the context of a field you
-/// only clicked in. Most of that is never shown. On battery (or in Low Power Mode) Nook only runs the model when you pause
+/// only clicked in. Most of that is never shown. On battery (or in Low Power Mode) Tabwise only runs the model when you pause
 /// and a suggestion can be shown, and can keep it shorter, use a lighter model, or wait until you ask.
 struct CompletionPower: Equatable {
     /// Running on the battery, or Low Power Mode is on: the battery settings apply.

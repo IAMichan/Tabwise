@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 
 /// The keys autocomplete takes from the app (accept, Escape, the picker's arrows and numbers, its own shortcuts) as system
 /// hot keys, the way Cotypist takes Tab: registered only while they mean something (`CompletionKeyGate.hotKeys`), and gone
-/// again the moment the suggestion is. macOS keeps a hot key from the app by itself, so no key ever waits for Nook, and
+/// again the moment the suggestion is. macOS keeps a hot key from the app by itself, so no key ever waits for Tabwise, and
 /// every other key goes straight to the app; the key tap (`AutocompleteKeyTap`) only listens.
 @MainActor
 final class AutocompleteHotKeys {

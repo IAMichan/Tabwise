@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The app's colors, type, radii and spacing, in one place. Built on the system's own colors so the app follows the
 /// Mac's light or dark appearance and accent color.
-enum NookTheme {
+enum TabwiseTheme {
     // MARK: Colors
 
     /// Primary text.
@@ -74,23 +74,23 @@ extension View {
     func settingsField() -> some View { textFieldStyle(.roundedBorder) }
 
     /// A row that belongs to the switch above it: indented under it.
-    func settingsDependent() -> some View { padding(.leading, NookTheme.Spacing.lg) }
+    func settingsDependent() -> some View { padding(.leading, TabwiseTheme.Spacing.lg) }
 
     /// A small switch, for a toggle in a list row.
     func compactSwitch() -> some View { toggleStyle(.switch).controlSize(.mini) }
 }
 
 extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle {
-    static var nookProminent: BorderedProminentButtonStyle { .borderedProminent }
+    static var tabwiseProminent: BorderedProminentButtonStyle { .borderedProminent }
 }
 
 extension PrimitiveButtonStyle where Self == BorderlessButtonStyle {
-    static var nookBorderless: BorderlessButtonStyle { .borderless }
+    static var tabwiseBorderless: BorderlessButtonStyle { .borderless }
 }
 
 extension TimelineSchedule where Self == PeriodicTimelineSchedule {
     /// A redraw every `interval` seconds, for a status that is looked at again while it is on screen.
-    static func nookTicks(every interval: TimeInterval) -> PeriodicTimelineSchedule {
+    static func tabwiseTicks(every interval: TimeInterval) -> PeriodicTimelineSchedule {
         .periodic(from: .now, by: interval)
     }
 }

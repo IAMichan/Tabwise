@@ -17,10 +17,10 @@ enum StatusState {
 
     var color: Color {
         switch self {
-        case .done: return NookTheme.mint
-        case .todo: return NookTheme.textTertiary
-        case .warning: return NookTheme.amber
-        case .error: return NookTheme.coral
+        case .done: return TabwiseTheme.mint
+        case .todo: return TabwiseTheme.textTertiary
+        case .warning: return TabwiseTheme.amber
+        case .error: return TabwiseTheme.coral
         }
     }
 }
@@ -33,24 +33,24 @@ struct StatusRow<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        HStack(spacing: NookTheme.Spacing.lg) {
+        HStack(spacing: TabwiseTheme.Spacing.lg) {
             Image(icon: state.symbol)
-                .font(NookTheme.font(17))
+                .font(TabwiseTheme.font(17))
                 .foregroundStyle(state.color)
                 .frame(width: 22)
-            VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
                 Text(title)
                 if !detail.isEmpty {
                     Text(detail)
-                        .font(NookTheme.TextStyle.detail)
-                        .foregroundStyle(state == .warning || state == .error ? state.color : NookTheme.textSecondary)
+                        .font(TabwiseTheme.TextStyle.detail)
+                        .foregroundStyle(state == .warning || state == .error ? state.color : TabwiseTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: NookTheme.Spacing.md)
+            Spacer(minLength: TabwiseTheme.Spacing.md)
             trailing().controlSize(.small)
         }
-        .padding(.vertical, NookTheme.Spacing.xxs)
+        .padding(.vertical, TabwiseTheme.Spacing.xxs)
     }
 }
 
@@ -60,8 +60,8 @@ struct SettingRowText: View {
     let detail: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
-            Text(title).foregroundStyle(NookTheme.paper)
+        VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
+            Text(title).foregroundStyle(TabwiseTheme.paper)
             if !detail.isEmpty { SettingsExplanation(text: detail) }
         }
     }
@@ -73,8 +73,8 @@ struct SettingsExplanation: View {
 
     var body: some View {
         Text(text)
-            .font(NookTheme.TextStyle.detail)
-            .foregroundStyle(NookTheme.textSecondary)
+            .font(TabwiseTheme.TextStyle.detail)
+            .foregroundStyle(TabwiseTheme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -129,7 +129,7 @@ struct SettingsSectionTitle: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
+        VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
             Text(title)
             if let info, !info.isEmpty { SettingsExplanation(text: info) }
         }
@@ -139,13 +139,13 @@ struct SettingsSectionTitle: View {
 /// An ⓘ that shows a longer explanation in a popover.
 struct SettingsInfoButton: View {
     let text: String
-    var tint: Color = NookTheme.textTertiary
+    var tint: Color = TabwiseTheme.textTertiary
     @State private var shown = false
 
     var body: some View {
         Button { shown.toggle() } label: {
             Image(icon: "info.circle")
-                .font(NookTheme.TextStyle.detail)
+                .font(TabwiseTheme.TextStyle.detail)
                 .foregroundStyle(tint)
                 .contentShape(Rectangle())
         }
@@ -155,11 +155,11 @@ struct SettingsInfoButton: View {
         .accessibilityHint(text)
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             Text(text)
-                .font(NookTheme.TextStyle.body)
-                .foregroundStyle(NookTheme.textStrong)
+                .font(TabwiseTheme.TextStyle.body)
+                .foregroundStyle(TabwiseTheme.textStrong)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(width: 300, alignment: .leading)
-                .padding(NookTheme.Spacing.lg)
+                .padding(TabwiseTheme.Spacing.lg)
         }
     }
 }
@@ -175,7 +175,7 @@ struct SettingInfoLabel: View {
     }
 
     var body: some View {
-        HStack(spacing: NookTheme.Spacing.xs) {
+        HStack(spacing: TabwiseTheme.Spacing.xs) {
             Text(title)
             if !info.isEmpty { SettingsInfoButton(text: info) }
         }
@@ -195,11 +195,11 @@ struct SettingNote: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: NookTheme.Spacing.xs) {
+        HStack(alignment: .firstTextBaseline, spacing: TabwiseTheme.Spacing.xs) {
             if let symbol { Image(icon: symbol).accessibilityHidden(true) }
             Text(text).fixedSize(horizontal: false, vertical: true)
         }
-        .font(NookTheme.TextStyle.detail)
+        .font(TabwiseTheme.TextStyle.detail)
         .foregroundStyle(color)
     }
 
@@ -214,10 +214,10 @@ struct SettingNote: View {
 
     private var color: Color {
         switch tone {
-        case .info: return NookTheme.textSecondary
-        case .success: return NookTheme.mint
-        case .warning: return NookTheme.amber
-        case .error: return NookTheme.coral
+        case .info: return TabwiseTheme.textSecondary
+        case .success: return TabwiseTheme.mint
+        case .warning: return TabwiseTheme.amber
+        case .error: return TabwiseTheme.coral
         }
     }
 }
@@ -230,15 +230,15 @@ struct InUseLabel: View {
 
     var body: some View {
         Label(title, icon: "checkmark.circle.fill")
-            .font(NookTheme.TextStyle.label)
-            .foregroundStyle(NookTheme.mint)
+            .font(TabwiseTheme.TextStyle.label)
+            .foregroundStyle(TabwiseTheme.mint)
             .lineLimit(1)
             .fixedSize()
     }
 }
 
 /// A small tag.
-struct NookTag: View {
+struct TabwiseTag: View {
     enum Size { case small, regular }
 
     let text: String
@@ -253,12 +253,12 @@ struct NookTag: View {
 
     var body: some View {
         Text(text)
-            .font(size == .small ? NookTheme.TextStyle.caption : NookTheme.TextStyle.label)
-            .foregroundStyle(tint ?? NookTheme.textSecondary)
+            .font(size == .small ? TabwiseTheme.TextStyle.caption : TabwiseTheme.TextStyle.label)
+            .foregroundStyle(tint ?? TabwiseTheme.textSecondary)
             .lineLimit(1)
-            .padding(.horizontal, size == .small ? NookTheme.Spacing.xs : NookTheme.Spacing.sm)
-            .padding(.vertical, size == .small ? 1 : NookTheme.Spacing.xxs)
-            .roundedBackground(tint.map { $0.opacity(0.14) } ?? NookTheme.smoke, radius: NookTheme.Radius.chip)
+            .padding(.horizontal, size == .small ? TabwiseTheme.Spacing.xs : TabwiseTheme.Spacing.sm)
+            .padding(.vertical, size == .small ? 1 : TabwiseTheme.Spacing.xxs)
+            .roundedBackground(tint.map { $0.opacity(0.14) } ?? TabwiseTheme.smoke, radius: TabwiseTheme.Radius.chip)
             .fixedSize()
     }
 }
@@ -270,15 +270,15 @@ struct BusyLine: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        HStack(spacing: NookTheme.Spacing.sm) {
+        HStack(spacing: TabwiseTheme.Spacing.sm) {
             ProgressView().controlSize(.small)
-            Text(text).font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+            Text(text).font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
         }
     }
 }
 
 /// A search box.
-struct NookSearchField: View {
+struct TabwiseSearchField: View {
     enum Style { case panel, inline }
 
     let prompt: String
@@ -286,20 +286,20 @@ struct NookSearchField: View {
     var style: Style = .panel
 
     var body: some View {
-        HStack(spacing: NookTheme.Spacing.sm) {
+        HStack(spacing: TabwiseTheme.Spacing.sm) {
             Image(icon: "magnifyingglass")
-                .font(NookTheme.font(11, .medium))
-                .foregroundStyle(NookTheme.textTertiary)
+                .font(TabwiseTheme.font(11, .medium))
+                .foregroundStyle(TabwiseTheme.textTertiary)
                 .accessibilityHidden(true)
             TextField(prompt, text: $text).textFieldStyle(.plain)
             if !text.isEmpty {
                 Button { text = "" } label: { Image(icon: "xmark.circle.fill") }
                     .buttonStyle(.plain)
-                    .foregroundStyle(NookTheme.textTertiary)
+                    .foregroundStyle(TabwiseTheme.textTertiary)
                     .accessibilityLabel(tr("button.clear"))
             }
         }
-        .padding(.horizontal, style == .inline ? 0 : NookTheme.Spacing.md)
+        .padding(.horizontal, style == .inline ? 0 : TabwiseTheme.Spacing.md)
         .frame(height: 24)
     }
 }
@@ -325,7 +325,7 @@ struct SettingsFold<Content: View>: View {
                 HStack {
                     Text(title)
                     Spacer()
-                    if !open, let summary { Text(summary).foregroundStyle(NookTheme.textSecondary) }
+                    if !open, let summary { Text(summary).foregroundStyle(TabwiseTheme.textSecondary) }
                 }
             }
         }
@@ -342,16 +342,16 @@ struct SettingsFormSheet<Icon: View, Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: NookTheme.Spacing.md) {
+            HStack(spacing: TabwiseTheme.Spacing.md) {
                 icon().frame(width: 32, height: 32)
-                VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
+                VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
                     Text(title).font(.headline)
-                    Text(subtitle).font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+                    Text(subtitle).font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
             }
-            .padding(NookTheme.Spacing.lg)
+            .padding(TabwiseTheme.Spacing.lg)
             Form { content() }
                 .formStyle(.grouped)
             HStack {
@@ -359,7 +359,7 @@ struct SettingsFormSheet<Icon: View, Content: View>: View {
                 Button(tr("settings2.done")) { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(NookTheme.Spacing.lg)
+            .padding(TabwiseTheme.Spacing.lg)
         }
         .frame(width: 480)
         .frame(minHeight: 420)
@@ -412,23 +412,23 @@ extension ConfirmedButton {
 }
 
 /// A number with what it counts, as a tile (the statistics).
-struct NookStatTile: View {
+struct TabwiseStatTile: View {
     let title: String
     let value: String
     let detail: String
     let symbol: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: NookTheme.Spacing.xs) {
+        VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xs) {
             Label(title, icon: symbol)
-                .font(NookTheme.TextStyle.label)
-                .foregroundStyle(NookTheme.textSecondary)
+                .font(TabwiseTheme.TextStyle.label)
+                .foregroundStyle(TabwiseTheme.textSecondary)
             Text(value).font(.title2.weight(.semibold)).monospacedDigit()
-            Text(detail).font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+            Text(detail).font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(NookTheme.Spacing.lg)
-        .roundedBackground(.background.secondary, radius: NookTheme.Radius.card)
+        .padding(TabwiseTheme.Spacing.lg)
+        .roundedBackground(.background.secondary, radius: TabwiseTheme.Radius.card)
     }
 }
 
@@ -446,13 +446,13 @@ struct Keycap: View {
     var body: some View {
         Text(label)
             .font(.system(size: 12, weight: .medium, design: .rounded))
-            .foregroundStyle(NookTheme.textStrong)
+            .foregroundStyle(TabwiseTheme.textStrong)
             .padding(.horizontal, label.count > 1 ? 9 : 0)
             .frame(minWidth: 24, minHeight: 22)
             .background(
-                RoundedRectangle(cornerRadius: NookTheme.Radius.chip, style: .continuous)
-                    .fill(NookTheme.smoke)
-                    .roundedStrokeBorder(Color.primary.opacity(0.15), radius: NookTheme.Radius.chip)
+                RoundedRectangle(cornerRadius: TabwiseTheme.Radius.chip, style: .continuous)
+                    .fill(TabwiseTheme.smoke)
+                    .roundedStrokeBorder(Color.primary.opacity(0.15), radius: TabwiseTheme.Radius.chip)
                     .shadow(color: .black.opacity(0.12), radius: 0, y: 1)
             )
     }

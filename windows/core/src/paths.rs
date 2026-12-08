@@ -1,4 +1,4 @@
-//! Where the app keeps its files: `%APPDATA%\Nook Autocomplete` on Windows (the data directory elsewhere).
+//! Where the app keeps its files: `%APPDATA%\Tabwise` on Windows (the data directory elsewhere).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -6,12 +6,12 @@ use std::sync::OnceLock;
 static SUPPORT: OnceLock<PathBuf> = OnceLock::new();
 
 /// The folder name, also used for the credential store's service.
-pub const APP_FOLDER: &str = "Nook Autocomplete";
+pub const APP_FOLDER: &str = "Tabwise";
 
 pub fn support_directory() -> PathBuf {
     SUPPORT
         .get_or_init(|| {
-            let dir = std::env::var_os("NOOK_AUTOCOMPLETE_HOME")
+            let dir = std::env::var_os("TABWISE_HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join(APP_FOLDER));
             let _ = std::fs::create_dir_all(&dir);

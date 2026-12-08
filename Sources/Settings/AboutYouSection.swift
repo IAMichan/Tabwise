@@ -19,13 +19,13 @@ struct AboutYouSection: View {
                     } label: {
                         Image(icon: "minus.circle")
                     }
-                    .buttonStyle(.nookBorderless)
+                    .buttonStyle(.tabwiseBorderless)
                     .help(tr("autocomplete.about.remove"))
                     .accessibilityLabel(tr("autocomplete.about.remove"))
                 }
             }
             HStack {
-                TextField("", text: $newFact, prompt: Text(tr("autocomplete.about.placeholder")).foregroundStyle(NookTheme.textTertiary))
+                TextField("", text: $newFact, prompt: Text(tr("autocomplete.about.placeholder")).foregroundStyle(TabwiseTheme.textTertiary))
                     .labelsHidden()
                     .settingsField()
                     .onSubmit(add)

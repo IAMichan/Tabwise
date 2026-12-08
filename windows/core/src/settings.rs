@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn loads_old_and_missing_files() {
-        let dir = std::env::temp_dir().join(format!("nook-autocomplete-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tabwise-settings-{}", std::process::id()));
         let path = dir.join("settings.json");
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::create_dir_all(&dir).unwrap();

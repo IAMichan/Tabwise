@@ -14,7 +14,7 @@ enum SafeStorage {
     /// Where problems are reported: the system log on macOS (never the data itself, only what happened).
     nonisolated(unsafe) static var report: (String) -> Void = { message in
         #if canImport(os)
-        Logger(subsystem: "nl.imdigital.nook.autocomplete", category: "storage").error("\(message, privacy: .public)")
+        Logger(subsystem: "nl.imdigital.tabwise", category: "storage").error("\(message, privacy: .public)")
         #endif
     }
 
@@ -67,7 +67,7 @@ enum SafeStorage {
         skipped: (Value) -> Int = { _ in 0 }
     ) -> Outcome<Value> {
         guard let data = defaults.data(forKey: key) else { return .missing }
-        let folder = backupFolder ?? NookPaths.supportDirectory
+        let folder = backupFolder ?? TabwisePaths.supportDirectory
         return decode(type, data: data, original: folder.appendingPathComponent("\(key).json"), decoder: decoder, skipped: skipped)
     }
 

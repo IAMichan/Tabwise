@@ -1,12 +1,12 @@
 [package]
-name = "nook-autocomplete"
+name = "tabwise"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Nook Autocomplete for Windows: suggestions as you type, in any app, from a model on this computer."
+description = "Tabwise for Windows: suggestions as you type, in any app, from a model on this computer."
 
 [lib]
-name = "nook_autocomplete_lib"
+name = "tabwise_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]

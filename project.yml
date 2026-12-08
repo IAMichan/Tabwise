@@ -1,4 +1,4 @@
-name: NookAutocomplete
+name: Tabwise
 options:
   bundleIdPrefix: nl.imdigital
   deploymentTarget:
@@ -32,7 +32,7 @@ packages:
     url: https://github.com/mattt/llama.swift
     exactVersion: 2.10549.0
 targets:
-  NookAutocomplete:
+  Tabwise:
     type: application
     platform: macOS
     sources:
@@ -55,14 +55,14 @@ targets:
     info:
       path: Sources/App/Info.plist
       properties:
-        CFBundleName: Nook Autocomplete
-        CFBundleDisplayName: Nook Autocomplete
+        CFBundleName: Tabwise
+        CFBundleDisplayName: Tabwise
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
         LSMinimumSystemVersion: "15.0"
     entitlements:
-      path: Sources/App/NookAutocomplete.entitlements
+      path: Sources/App/Tabwise.entitlements
       properties:
         # Reading the focused field (Accessibility), listening to keys (CGEventTap) and reading the window around the
         # field (ScreenCaptureKit) are not possible from the sandbox.
@@ -73,15 +73,15 @@ targets:
       Release: Config/Signing.xcconfig
     settings:
       base:
-        PRODUCT_NAME: Nook Autocomplete
-        PRODUCT_MODULE_NAME: NookAutocomplete
-        PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.nook.autocomplete
+        PRODUCT_NAME: Tabwise
+        PRODUCT_MODULE_NAME: Tabwise
+        PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.tabwise
         # Hardened runtime: other programs cannot inject code and inherit its Accessibility and screen access.
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
   # The engine's tests. The sources are compiled into the test bundle itself (everything but the app's entry point), so
   # no app host is launched: a test never starts the key listener or opens a window.
-  NookAutocompleteTests:
+  TabwiseTests:
     type: bundle.unit-test
     platform: macOS
     sources:
@@ -107,16 +107,16 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.nook.autocomplete.tests
+        PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.tabwise.tests
 schemes:
-  NookAutocomplete:
+  Tabwise:
     build:
       targets:
-        NookAutocomplete: all
-        NookAutocompleteTests: [test]
+        Tabwise: all
+        TabwiseTests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - NookAutocompleteTests
+        - TabwiseTests

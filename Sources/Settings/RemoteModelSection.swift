@@ -60,9 +60,9 @@ struct RemoteModelSection: View {
                 }
             } label: {
                 if let result {
-                    Text(result.text).foregroundStyle(result.ok ? NookTheme.textSecondary : Color.red).lineLimit(3)
+                    Text(result.text).foregroundStyle(result.ok ? TabwiseTheme.textSecondary : Color.red).lineLimit(3)
                 } else {
-                    Text(tr("autocomplete.remote.testDetail")).foregroundStyle(NookTheme.textSecondary)
+                    Text(tr("autocomplete.remote.testDetail")).foregroundStyle(TabwiseTheme.textSecondary)
                 }
             }
             SettingNote(provider.leavesMac ? tr("autocomplete.remote.privacy", provider.title) : tr("autocomplete.remote.privacyLocal", provider.title),
@@ -88,10 +88,10 @@ struct RemoteModelSection: View {
                     .disabled(keySaved)
             }
         } label: {
-            VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
                 Text(tr("autocomplete.remote.key"))
                 if let url = provider.keyURL {
-                    Link(tr("autocomplete.remote.getKey"), destination: url).font(NookTheme.TextStyle.detail)
+                    Link(tr("autocomplete.remote.getKey"), destination: url).font(TabwiseTheme.TextStyle.detail)
                 }
             }
         }

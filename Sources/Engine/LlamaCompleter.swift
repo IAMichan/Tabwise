@@ -21,7 +21,7 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
     /// The greedy suggestion and `branchCount` others, in one batch (see `generateRanked`).
     var candidateLimit: Int { 1 + Int(Self.branchCount) }
 
-    private let queue = DispatchQueue(label: "nl.imdigital.nook.autocomplete", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "nl.imdigital.tabwise", qos: .userInteractive)
     private let lock = NSLock()
     private var latest = 0
     let following = CompletionFollowing()
@@ -119,7 +119,7 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
         let name = llama_model_meta_val_str(model, "general.name", &buffer, buffer.count) > 0 ? String(cString: buffer) : ""
         let source = llama_model_meta_val_str(model, "general.source.url", &buffer, buffer.count) > 0 ? String(cString: buffer) : ""
         guard CompletionChat.isChatModel(name: name + " " + source, hasTemplate: true) else { return nil }
-        let marker = "\u{E000}NOOK\u{E000}"
+        let marker = "\u{E000}TABWISE\u{E000}"
         let rendered: String? = marker.withCString { content in
             "user".withCString { role in
                 var message = llama_chat_message(role: role, content: content)
@@ -149,7 +149,7 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
                 var modelParams = llama_model_default_params()
                 modelParams.n_gpu_layers = 999
                 guard let model = llama_model_load_from_file(path, modelParams) else {
-                    return continuation.resume(throwing: NookError(tr("autocomplete.error.load")))
+                    return continuation.resume(throwing: TabwiseError(tr("autocomplete.error.load")))
                 }
                 var params = llama_context_default_params()
                 params.n_ctx = cacheLength
@@ -179,7 +179,7 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
                 let context = (fitsFlashAttention ? llama_init_from_model(model, compact) : nil) ?? llama_init_from_model(model, params)
                 guard let context else {
                     llama_model_free(model)
-                    return continuation.resume(throwing: NookError(tr("autocomplete.error.memory")))
+                    return continuation.resume(throwing: TabwiseError(tr("autocomplete.error.memory")))
                 }
                 if let adapter, !adapter.isEmpty {
                     if let lora = llama_adapter_lora_init(model, adapter) {

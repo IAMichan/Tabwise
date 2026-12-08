@@ -39,4 +39,4 @@ class AppState {
   }
 }
 
-export const nook = new AppState();
+export const appState = new AppState();

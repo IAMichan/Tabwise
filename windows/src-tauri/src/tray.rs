@@ -15,14 +15,14 @@ fn tooltip(app: &AppHandle) -> String {
     let settings = app.state::<AppState>().settings().autocomplete;
     let shared = app.try_state::<Autocomplete>();
     if !settings.enabled {
-        return tr("Nook Autocomplete · uit", "Nook Autocomplete · off").into();
+        return tr("Tabwise · uit", "Tabwise · off").into();
     }
     if shared.as_ref().is_some_and(|a| a.is_paused()) {
-        return tr("Nook Autocomplete · gepauzeerd", "Nook Autocomplete · paused").into();
+        return tr("Tabwise · gepauzeerd", "Tabwise · paused").into();
     }
     match shared.filter(|_| settings.menu_bar_count) {
-        Some(ac) => trf("Nook Autocomplete · {n} woorden vandaag", "Nook Autocomplete · {n} words today", &[("n", &ac.words_today())]),
-        None => "Nook Autocomplete".into(),
+        Some(ac) => trf("Tabwise · {n} woorden vandaag", "Tabwise · {n} words today", &[("n", &ac.words_today())]),
+        None => "Tabwise".into(),
     }
 }
 
@@ -39,7 +39,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &MenuItem::with_id(app, "pause", pause, enabled, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "settings", tr("Instellingen…", "Settings…"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "quit", tr("Nook Autocomplete afsluiten", "Quit Nook Autocomplete"), true, None::<&str>)?,
+            &MenuItem::with_id(app, "quit", tr("Tabwise afsluiten", "Quit Tabwise"), true, None::<&str>)?,
         ],
     )
 }
@@ -47,7 +47,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 /// Shows the Settings window and brings it forward.
 pub fn show_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_title(tr("Instellingen Nook Autocomplete", "Nook Autocomplete Settings"));
+        let _ = window.set_title(tr("Instellingen Tabwise", "Tabwise Settings"));
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();

@@ -75,7 +75,7 @@ enum AutocompleteField {
     ///   - checkCode: tell a code editor or terminal from a chat input (code editors like VS Code, see `isCode`).
     static func read(screenHeight: CGFloat, screens: [CGRect] = [], checkCode: Bool = false) -> AutocompleteFieldSnapshot? {
         guard AXIsProcessTrusted(), let element = focusedElement() else { return nil }
-        // Nook's own fields are read through AppKit (`readOwn`): asking itself through accessibility would wait on its own
+        // Tabwise's own fields are read through AppKit (`readOwn`): asking itself through accessibility would wait on its own
         // main thread.
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success, pid != getpid() else { return nil }
@@ -135,13 +135,13 @@ enum AutocompleteField {
         return snapshot
     }
 
-    // MARK: Nook's own fields
+    // MARK: Tabwise's own fields
 
-    /// Text views in Nook that never get suggestions: the Autocomplete Playground shows its own, and code or keys typed into
-    /// Nook are not prose. A view opts out by an identifier that starts with this.
-    static let ownOptOut = "nook.autocomplete.off"
+    /// Text views in Tabwise that never get suggestions: the Autocomplete Playground shows its own, and code or keys typed into
+    /// Tabwise are not prose. A view opts out by an identifier that starts with this.
+    static let ownOptOut = "tabwise.off"
 
-    /// The text view in Nook that has the focus, when it is one to suggest in. Nook does not read itself through the
+    /// The text view in Tabwise that has the focus, when it is one to suggest in. Tabwise does not read itself through the
     /// accessibility API (it would have to answer its own questions on the main thread); it asks AppKit directly.
     @MainActor
     static func ownTextView() -> NSTextView? {
@@ -155,7 +155,7 @@ enum AutocompleteField {
         return textView
     }
 
-    /// The focused field in Nook itself, like `read` reads another app's.
+    /// The focused field in Tabwise itself, like `read` reads another app's.
     @MainActor
     static func readOwn() -> AutocompleteFieldSnapshot? {
         guard let textView = ownTextView(), let window = textView.window else { return nil }
@@ -410,7 +410,7 @@ enum AutocompleteField {
 }
 
 /// Types into the focused field with key events that carry the characters themselves, so the clipboard is untouched; or, for
-/// an app set to it, pastes (see `CompletionInsertMode`). The events carry a mark, so Nook's key watcher knows they are not
+/// an app set to it, pastes (see `CompletionInsertMode`). The events carry a mark, so Tabwise's key watcher knows they are not
 /// the user's.
 enum AutocompleteTyper {
     static let marker: Int64 = 0x4E4F4F4B

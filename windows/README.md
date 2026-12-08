@@ -1,4 +1,4 @@
-# Nook Autocomplete for Windows
+# Tabwise for Windows
 
 Suggestions as you type, in any Windows app. A model on your PC, served by [Ollama](https://ollama.com) or
 [LM Studio](https://lmstudio.ai), reads the sentence you are writing and shows how it goes on as gray text at the
@@ -38,8 +38,8 @@ itself. Closing the window keeps the app in the tray; quit it from the tray menu
 - Per-app and per-website rules, instructions, learning from your writing, emoji, spelling, keys and statistics, as in
   Nook.
 
-Settings and data live in `%APPDATA%\Nook Autocomplete` (set `NOOK_AUTOCOMPLETE_HOME` to use another folder). Writing
-samples are encrypted with a key in the Windows Credential Manager (`nl.imdigital.nook-autocomplete`).
+Settings and data live in `%APPDATA%\Tabwise` (set `TABWISE_HOME` to use another folder). Writing
+samples are encrypted with a key in the Windows Credential Manager (`nl.imdigital.tabwise`).
 
 ## Test
 

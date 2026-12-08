@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::screen::{com, display_name, exe_path, title};
 
 /// `dwExtraInfo` on the key events the app sends itself, so the hook lets them through without reporting them.
-const MARKER: usize = 0x4E4F_4F4B; // "NOOK"
+const MARKER: usize = 0x5441_4257; // "TABW"
 
 /// Characters of text before the cursor that are read.
 const BEFORE_LIMIT: i32 = 3_000;
@@ -366,8 +366,8 @@ fn send_keys(delete: usize, text: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(tr(
-            "Windows liet Nook Autocomplete niet typen (een app met meer rechten heeft de focus).",
-            "Windows did not let Nook Autocomplete type (an app with more rights has the focus).",
+            "Windows liet Tabwise niet typen (een app met meer rechten heeft de focus).",
+            "Windows did not let Tabwise type (an app with more rights has the focus).",
         )
         .into())
     }
@@ -497,7 +497,7 @@ impl TextInput for WindowsTextInput {
         }
         let (tx, rx) = std::sync::mpsc::channel::<Result<u32, String>>();
         std::thread::Builder::new()
-            .name("nook-autocomplete-hook".into())
+            .name("tabwise-hook".into())
             .spawn(move || unsafe {
                 let module = GetModuleHandleW(None).ok().map(|m| m.into());
                 let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0);
@@ -506,8 +506,8 @@ impl TextInput for WindowsTextInput {
                     Ok(hook) => hook,
                     Err(e) => {
                         let _ = tx.send(Err(trf(
-                            "Windows liet Nook Autocomplete de toetsen niet volgen: {error}",
-                            "Windows did not let Nook Autocomplete follow the keys: {error}",
+                            "Windows liet Tabwise de toetsen niet volgen: {error}",
+                            "Windows did not let Tabwise follow the keys: {error}",
                             &[("error", &e)],
                         )));
                         return;

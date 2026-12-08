@@ -2,7 +2,7 @@ import AppKit
 import ScreenCaptureKit
 
 /// Reads the text around a field from a picture of its window, on this Mac: what the conversation or mail above the field says.
-/// Accurate recognition on the sharp picture: the fast level Nook's background screen reading uses is fine for finding a window
+/// Accurate recognition on the sharp picture: the fast level Tabwise's background screen reading uses is fine for finding a window
 /// again, but makes "de offerte" of Dutch text "d8 off8rt8", which sends the model elsewhere. The picture itself is not kept.
 enum CompletionScreenCapture {
     /// The text in the field's column of the app's window; nil when the picture gives none. `field` is in AppKit screen

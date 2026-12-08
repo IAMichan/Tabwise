@@ -3,7 +3,7 @@ name = "autocomplete-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The platform-free part of Nook Autocomplete for Windows: suggestions, prompts, settings, learning and the local model server."
+description = "The platform-free part of Tabwise for Windows: suggestions, prompts, settings, learning and the local model server."
 
 [dependencies]
 serde.workspace = true

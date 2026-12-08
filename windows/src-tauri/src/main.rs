@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    nook_autocomplete_lib::run()
+    tabwise_lib::run()
 }

@@ -42,7 +42,7 @@ pub const GHOST: &str = "ghost";
 const CONTEXT_SECONDS: u64 = 180;
 /// The clipboard only goes into the prompt this long after it changed.
 const CLIPBOARD_SECONDS: u64 = 300;
-/// After Nook typed, the app may show the text a moment later: read again this often before giving up.
+/// After Tabwise typed, the app may show the text a moment later: read again this often before giving up.
 const SETTLE_ATTEMPTS: u32 = 6;
 const SETTLE_INTERVAL: Duration = Duration::from_millis(30);
 /// Newest writing samples shown in Settings.
@@ -489,7 +489,7 @@ fn create_ghost(app: &AppHandle, input: &Arc<dyn TextInput>) {
         return;
     }
     match WebviewWindowBuilder::new(app, GHOST, WebviewUrl::App("index.html#ghost".into()))
-        .title("Nook Autocomplete")
+        .title("Tabwise")
         .inner_size(300.0, 24.0)
         .decorations(false)
         .transparent(true)
@@ -560,7 +560,7 @@ struct Controller {
     generation: u64,
     work: Option<tauri::async_runtime::JoinHandle<()>>,
     caret: Option<ScreenRect>,
-    /// After Nook typed: the text the field should show soon.
+    /// After Tabwise typed: the text the field should show soon.
     expected: Option<String>,
     /// After an emoji replaced `:name`: the text as it was, which the app may still show for a moment.
     replaced: Option<String>,
@@ -947,7 +947,7 @@ impl Controller {
             self.dismiss();
             return;
         }
-        // Nook just typed: the app may not show it yet.
+        // Tabwise just typed: the app may not show it yet.
         if let Some(replaced) = self.replaced.take() {
             if field.before == replaced && attempt < SETTLE_ATTEMPTS {
                 self.replaced = Some(replaced);

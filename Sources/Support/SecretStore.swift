@@ -5,10 +5,18 @@ import Security
 /// The data-protection keychain is deliberately not used: it needs a signed build with a keychain access group, and the
 /// app is also run unsigned from source.
 enum SecretStore {
-    static let service = "nl.imdigital.nook.autocomplete"
+    static let service = "nl.imdigital.tabwise"
 
     /// The secret, trimmed; nil when missing or empty.
     static func read(_ account: String) -> String? {
+        if let value = readOwn(account) { return value }
+        // Kept by the app under its old name: saved under the new one, so it is asked for only once.
+        guard let legacy = LegacyData.secret(account) else { return nil }
+        write(legacy, account: account)
+        return legacy
+    }
+
+    private static func readOwn(_ account: String) -> String? {
         var query = base(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne

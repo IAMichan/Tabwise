@@ -74,7 +74,7 @@ final class EmbeddedModel: ObservableObject {
     private static let idleSeconds: UInt64 = 5 * 60
 
     /// Autocomplete's prompt cache belongs to the model: it goes with it (see `BrainCompleter`).
-    nonisolated static let didUnload = Notification.Name("nook.autocomplete.embeddedModel.didUnload")
+    nonisolated static let didUnload = Notification.Name("tabwise.embeddedModel.didUnload")
 
     private init() {
         // By default MLX keeps a large cache of freed buffers; limited, the rest of the Mac stays responsive.
@@ -207,14 +207,14 @@ final class EmbeddedModel: ObservableObject {
         } catch let error as URLError {
             switch error.code {
             case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .timedOut:
-                throw NookError(tr("autocomplete.mlx.offline"))
+                throw TabwiseError(tr("autocomplete.mlx.offline"))
             default:
-                throw NookError(tr("autocomplete.mlx.downloadFailed", error.localizedDescription))
+                throw TabwiseError(tr("autocomplete.mlx.downloadFailed", error.localizedDescription))
             }
-        } catch let error as NookError {
+        } catch let error as TabwiseError {
             throw error
         } catch {
-            throw NookError(tr("autocomplete.mlx.loadFailed", error.localizedDescription))
+            throw TabwiseError(tr("autocomplete.mlx.loadFailed", error.localizedDescription))
         }
     }
 }

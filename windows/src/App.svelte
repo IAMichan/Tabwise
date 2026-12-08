@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Settings window: the pages of autocomplete in a sidebar (General, Apps and sites, Style and context,
   // Playground, Statistics), the chosen page on the right. The tray icon opens it; closing it only hides it.
-  import { nook } from "./lib/state.svelte";
+  import { appState } from "./lib/state.svelte";
   import { APP_LANGUAGES, tr } from "./lib/i18n.svelte";
   import Ico from "./components/Ico.svelte";
   import Autocomplete from "./views/Autocomplete.svelte";
@@ -33,14 +33,14 @@
   }
 
   $effect(() => {
-    nook.start();
+    appState.start();
   });
 </script>
 
-{#if nook.settings}
+{#if appState.settings}
   <div class="settings">
     <nav aria-label={tr("Instellingen", "Settings")}>
-      <div class="settings-head"><strong>Nook Autocomplete</strong></div>
+      <div class="settings-head"><strong>Tabwise</strong></div>
       <div class="pages">
         <div class="group-rows">
           {#each PARTS as p (p)}
@@ -52,7 +52,7 @@
         </div>
         <label class="language">
           <span class="heading">{tr("Taal", "Language")}</span>
-          <select value={nook.settings.appLanguage} onchange={(e) => nook.saveSettings({ appLanguage: e.currentTarget.value })}>
+          <select value={appState.settings.appLanguage} onchange={(e) => appState.saveSettings({ appLanguage: e.currentTarget.value })}>
             <option value="">{tr("Zoals het systeem", "Same as the system")}</option>
             {#each APP_LANGUAGES as l (l.code)}<option value={l.code}>{l.name}</option>{/each}
           </select>
@@ -72,13 +72,13 @@
             <p class="lead">{lead(part)}</p>
           </header>
           {#key part}<Autocomplete {part} />{/key}
-          {#if part === "general" && nook.info}<p class="faint note version">Nook Autocomplete {nook.info.version}</p>{/if}
+          {#if part === "general" && appState.info}<p class="faint note version">Tabwise {appState.info.version}</p>{/if}
         </div>
       </div>
     </div>
   </div>
-{:else if nook.error}
-  <p class="err note">{nook.error}</p>
+{:else if appState.error}
+  <p class="err note">{appState.error}</p>
 {/if}
 
 <style>

@@ -1,9 +1,9 @@
 {
-  "name": "nook-autocomplete",
+  "name": "tabwise",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Nook Autocomplete for Windows (Tauri 2 + Svelte 5)",
+  "description": "Tabwise for Windows (Tauri 2 + Svelte 5)",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

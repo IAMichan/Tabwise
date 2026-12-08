@@ -10,7 +10,7 @@ enum ScreenReader {
         "com.apple.Passwords", "com.bitwarden.desktop", "com.dashlane.dashlanephonefinal", "com.dashlane.Dashlane",
         "com.lastpass.LastPass", "com.lastpass.lastpassmacdesktop", "org.keepassxc.keepassxc", "com.keepassium.ios",
         "in.sinew.Enpass-Desktop", "in.sinew.Enpass7", "me.proton.pass.electron", "ch.protonmail.pass", "com.nordpass.macos.NordPass",
-        "com.roboform.mac", "com.keeper.keeper", "com.apple.SecurityAgent", Bundle.main.bundleIdentifier ?? "nl.imdigital.nook.autocomplete"
+        "com.roboform.mac", "com.keeper.keeper", "com.apple.SecurityAgent", Bundle.main.bundleIdentifier ?? "nl.imdigital.tabwise"
     ]
 
     /// Each recognized line with its box (Vision's normalized rectangle, origin at the bottom left), in reading order.

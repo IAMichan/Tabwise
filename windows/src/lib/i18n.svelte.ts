@@ -5,7 +5,7 @@
 // and Spanish come from the catalogs in `./i18n/*.ts`, keyed by the English text. Values go in `{name}` placeholders,
 // never in a template literal: `tr("{n} rondes", "{n} rounds", { n })`. `i18n.test.ts` checks that every English text
 // has all three translations with the same placeholders. `tr` reads the setting, so a view redraws when it changes.
-import { nook } from "./state.svelte";
+import { appState } from "./state.svelte";
 import { catalog, type Entry } from "./i18n/catalog";
 
 export type AppLanguage = "en" | "nl" | "de" | "fr" | "es";
@@ -32,7 +32,7 @@ export function systemLanguage(): AppLanguage {
 }
 
 export function appLanguage(): AppLanguage {
-  const v = nook.settings?.appLanguage;
+  const v = appState.settings?.appLanguage;
   return isAppLanguage(v) ? v : systemLanguage();
 }
 

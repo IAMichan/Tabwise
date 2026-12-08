@@ -1,6 +1,6 @@
 import Foundation
 
-/// A key with its modifiers. The modifier bits are Nook's own, so this file needs no AppKit.
+/// A key with its modifiers. The modifier bits are Tabwise's own, so this file needs no AppKit.
 struct CompletionShortcut: Codable, Equatable, Hashable {
     static let command = 1, option = 2, control = 4, shift = 8
 
@@ -117,7 +117,7 @@ struct CompletionPreferences: Codable, Equatable {
     /// Wait this long after the last key, in milliseconds. 0: the model starts on the key itself (see
     /// `AutocompleteController.speculate`).
     var delayMilliseconds = 0
-    /// The words taken today, next to Nook's icon in the menu bar.
+    /// The words taken today, next to Tabwise's icon in the menu bar.
     var menuBarCount = false
 
     // Model: a GGUF path, "brain:<id>" for an MLX model, "api:<provider>:<model>" for a model API or your subscription, or

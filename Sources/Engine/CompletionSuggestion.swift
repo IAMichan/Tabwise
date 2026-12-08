@@ -195,7 +195,7 @@ struct CompletionContext {
     var after = ""
     /// The user's own instructions: general, for this app and for this website.
     var instructions: [String] = []
-    /// What Nook knows about the user (Memory): name, work, people.
+    /// Facts the user wrote about themselves that fit what is being written (`AboutYou`): name, work, people.
     var facts: [String] = []
     /// Earlier writing of the user, for their style.
     var samples: [String] = []
@@ -206,7 +206,7 @@ struct CompletionContext {
     /// Placeholder of the field ("Write a reply…").
     var fieldHint: String?
     var site: String?
-    /// The text of the window around the field (Nook's screen reading).
+    /// The text of the window around the field (through Accessibility, or read from a picture of the window).
     var screenText: String?
     var clipboard: String?
     /// The selected word the user wants another word for (see `AutocompleteController.showAlternatives`): without it the model
@@ -848,7 +848,7 @@ enum CompletionScreenColumn {
     }
 }
 
-/// Curly quotes, as macOS's "Use smart quotes and dashes" setting would give: text Nook types itself skips the app's own
+/// Curly quotes, as macOS's "Use smart quotes and dashes" setting would give: text Tabwise types itself skips the app's own
 /// substitution, so it does it here.
 enum CompletionTypography {
     /// - Parameter previous: the character before the text (decides whether a quote opens or closes).

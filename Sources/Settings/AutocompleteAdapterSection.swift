@@ -23,7 +23,7 @@ struct AutocompleteAdapterSection: View {
                         autocomplete.refresh()
                     }
                     .labelled(tr("autocomplete.adapter.delete"))
-                    .buttonStyle(.nookBorderless)
+                    .buttonStyle(.tabwiseBorderless)
                 }
                 SettingToggle(tr("autocomplete.adapter.use"), detail: tr("autocomplete.adapter.useDetail"), isOn: $store.prefs.personalAdapter)
                     .onChange(of: store.prefs.personalAdapter) { _, _ in autocomplete.refresh() }
@@ -78,13 +78,13 @@ struct AutocompleteAdapterSection: View {
                     Button(store.adapter == nil ? tr("autocomplete.adapter.train") : tr("autocomplete.adapter.retrain")) {
                         autocomplete.trainAdapter()
                     }
-                    .buttonStyle(.nookProminent)
+                    .buttonStyle(.tabwiseProminent)
                 } label: {
-                    VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
+                    VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
                         Text(tr("autocomplete.adapter.examples", examples))
                         Text(tr("autocomplete.adapter.trainDetail"))
-                            .font(NookTheme.TextStyle.detail)
-                            .foregroundStyle(NookTheme.textSecondary)
+                            .font(TabwiseTheme.TextStyle.detail)
+                            .foregroundStyle(TabwiseTheme.textSecondary)
                     }
                 }
             }

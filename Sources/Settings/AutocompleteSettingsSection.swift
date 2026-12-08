@@ -70,7 +70,7 @@ struct AutocompleteSettingsSection: View {
                 Section {
                     StatusRow(title: tr("autocomplete.offTitle"), detail: tr("autocomplete.offDetail"), state: .todo) {
                         Button(tr("autocomplete.turnOn")) { store.prefs.enabled = true; autocomplete.refresh() }
-                            .buttonStyle(.nookProminent)
+                            .buttonStyle(.tabwiseProminent)
                     }
                 }
             }
@@ -114,7 +114,7 @@ struct AutocompleteSettingsSection: View {
                     ProgressView(value: downloads.progress).frame(width: 80)
                 } else {
                     Button(tr("autocomplete.download.named", recommended.name)) { start(recommended) }
-                        .buttonStyle(.nookProminent)
+                        .buttonStyle(.tabwiseProminent)
                 }
             }
         case .failed(let message):
@@ -137,7 +137,7 @@ struct AutocompleteSettingsSection: View {
     /// What elsewhere on the Mac stands in the way: Secure Input held by another app, and macOS's own predictions. Looked at
     /// again every few seconds while Settings is open, so a row goes away once it is solved.
     private var obstacles: some View {
-        TimelineView(.nookTicks(every: 3)) { _ in
+        TimelineView(.tabwiseTicks(every: 3)) { _ in
             let secure = CompletionSystemChecks.secureInput()
             if secure.on {
                 StatusRow(title: tr("autocomplete.secureInput"),
@@ -170,7 +170,7 @@ struct AutocompleteSettingsSection: View {
                             store.prefs.learn = true
                             autocomplete.applyPersonalization()
                         }
-                        .buttonStyle(.nookProminent)
+                        .buttonStyle(.tabwiseProminent)
                     }
                 }
             }
@@ -195,7 +195,7 @@ struct AutocompleteSettingsSection: View {
     private func sourceLabel(_ source: CompletionModelFile.Source) -> String {
         switch source {
         case .found: return tr("autocomplete.source.found")
-        case .nook: return tr("autocomplete.source.nook")
+        case .own: return tr("autocomplete.source.own")
         case .custom: return tr("autocomplete.source.custom")
         }
     }
@@ -250,7 +250,7 @@ struct AutocompleteSettingsSection: View {
             LabeledContent {
                 HStack {
                     Text(store.prefs.loraAdapterPath.isEmpty ? tr("autocomplete.lora.none") : (store.prefs.loraAdapterPath as NSString).lastPathComponent)
-                        .foregroundStyle(NookTheme.textSecondary)
+                        .foregroundStyle(TabwiseTheme.textSecondary)
                         .lineLimit(1)
                     Button(tr("autocomplete.lora.choose")) { chooseFile(adapter: true) }
                     if !store.prefs.loraAdapterPath.isEmpty {
@@ -318,10 +318,10 @@ struct AutocompleteSettingsSection: View {
     /// A link to any .gguf file. The explanation goes above the field: inside a Form a text field's title becomes its
     /// label, and the field itself was left with no room.
     private var linkRow: some View {
-        VStack(alignment: .leading, spacing: NookTheme.Spacing.sm) {
+        VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.sm) {
             Text(tr("autocomplete.download.linkPlaceholder"))
             HStack {
-                TextField("", text: $customLink, prompt: Text(verbatim: "https://huggingface.co/…/model.gguf").foregroundStyle(NookTheme.textTertiary))
+                TextField("", text: $customLink, prompt: Text(verbatim: "https://huggingface.co/…/model.gguf").foregroundStyle(TabwiseTheme.textTertiary))
                     .labelsHidden()
                     .settingsField()
                     .frame(maxWidth: .infinity)
@@ -332,11 +332,11 @@ struct AutocompleteSettingsSection: View {
         }
     }
 
-    /// A GGUF model that is already here (found on this Mac or in Nook's folder): use it, or see that it is in use.
+    /// A GGUF model that is already here (found on this Mac or in Tabwise's folder): use it, or see that it is in use.
     private func presentRow(_ file: CompletionModelFile) -> some View {
         let inUse = autocomplete.activeModel?.identity == file.url.path
-        return HStack(spacing: NookTheme.Spacing.md) {
-            Image(icon: "checkmark.circle.fill").foregroundStyle(NookTheme.mint).font(NookTheme.font(16))
+        return HStack(spacing: TabwiseTheme.Spacing.md) {
+            Image(icon: "checkmark.circle.fill").foregroundStyle(TabwiseTheme.mint).font(TabwiseTheme.font(16))
             SettingLabel(file.title, detail: "\(file.sizeText) · \(sourceLabel(file.source))")
             Spacer()
             if inUse {
@@ -349,8 +349,8 @@ struct AutocompleteSettingsSection: View {
                 } label: {
                     Image(icon: "trash")
                 }
-                .buttonStyle(.nookBorderless)
-                .accessibilityLabel(file.source == .nook ? tr("autocomplete.download.delete") : tr("autocomplete.download.trash"))
+                .buttonStyle(.tabwiseBorderless)
+                .accessibilityLabel(file.source == .own ? tr("autocomplete.download.delete") : tr("autocomplete.download.trash"))
             }
         }
     }
@@ -367,7 +367,7 @@ struct AutocompleteSettingsSection: View {
         autocomplete.forget(file.url)
     }
 
-    /// The file of a catalog model when it is here: in Nook's folder, or found elsewhere on this Mac under the same name.
+    /// The file of a catalog model when it is here: in Tabwise's folder, or found elsewhere on this Mac under the same name.
     private func presentFile(_ model: CompletionCatalogModel) -> URL? {
         if downloads.isInstalled(model) { return downloads.file(for: model) }
         return autocomplete.candidates.first { $0.url.lastPathComponent == model.fileName }?.url
@@ -380,22 +380,22 @@ struct AutocompleteSettingsSection: View {
         let installed = here != nil
         let ownCopy = downloads.isInstalled(model)
         let inUse = here.map { autocomplete.activeModel?.identity == $0.path } ?? false
-        return HStack(spacing: NookTheme.Spacing.md) {
+        return HStack(spacing: TabwiseTheme.Spacing.md) {
             Image(icon: installed ? "checkmark.circle.fill" : "arrow.down.circle")
-                .foregroundStyle(installed ? NookTheme.mint : NookTheme.textSecondary)
-                .font(NookTheme.font(16))
-            VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
-                HStack(spacing: NookTheme.Spacing.sm) {
+                .foregroundStyle(installed ? TabwiseTheme.mint : TabwiseTheme.textSecondary)
+                .font(TabwiseTheme.font(16))
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
+                HStack(spacing: TabwiseTheme.Spacing.sm) {
                     Text(model.name)
                     if model == recommended {
-                        NookTag(tr("autocomplete.recommended"), size: .regular)
+                        TabwiseTag(tr("autocomplete.recommended"), size: .regular)
                     }
                 }
                 if downloads.downloading == model {
-                    Text(downloads.progressText).font(NookTheme.TextStyle.detail).monospacedDigit().foregroundStyle(NookTheme.textSecondary)
+                    Text(downloads.progressText).font(TabwiseTheme.TextStyle.detail).monospacedDigit().foregroundStyle(TabwiseTheme.textSecondary)
                 } else if model.sizeGB > 0 {
                     Text("\(String(format: "%.1f", model.sizeGB)) GB · \(tr(model.noteKey))\(model.minimumMemoryGB > SystemMemory.gigabytes ? " · " + tr("autocomplete.download.tooBig", model.minimumMemoryGB) : "")")
-                        .font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+                        .font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
                 }
             }
             Spacer()
@@ -408,7 +408,7 @@ struct AutocompleteSettingsSection: View {
                 } else if let here {
                     Button(tr("autocomplete.use")) { store.prefs.modelPath = here.path }
                 }
-                // Only Nook's own copies can be deleted here, and never the model in use.
+                // Only Tabwise's own copies can be deleted here, and never the model in use.
                 if ownCopy, !inUse {
                     ConfirmedButton(question: tr("autocomplete.download.deleteConfirm", model.name),
                                     confirmTitle: tr("autocomplete.download.delete")) {
@@ -416,12 +416,12 @@ struct AutocompleteSettingsSection: View {
                     } label: {
                         Image(icon: "trash")
                     }
-                    .buttonStyle(.nookBorderless)
+                    .buttonStyle(.tabwiseBorderless)
                     .accessibilityLabel(tr("autocomplete.download.delete"))
                 }
             } else {
                 Button(tr("autocomplete.download")) { start(model) }
-                    .buttonStyle(.nookProminent)
+                    .buttonStyle(.tabwiseProminent)
                     .controlSize(.small)
                     .disabled(downloads.downloading != nil)
             }
@@ -465,9 +465,9 @@ struct AutocompleteSettingsSection: View {
             Stepper(tr("autocomplete.maxWords", store.prefs.maxWords), value: $store.prefs.maxWords, in: 1...20)
             LabeledContent(tr("autocomplete.eagerness")) {
                 HStack {
-                    Text(tr("autocomplete.eagerness.careful")).font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+                    Text(tr("autocomplete.eagerness.careful")).font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
                     Slider(value: $store.prefs.eagerness, in: 0...1).frame(width: 160)
-                    Text(tr("autocomplete.eagerness.eager")).font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+                    Text(tr("autocomplete.eagerness.eager")).font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
                 }
             }
             LabeledContent(tr("autocomplete.delay")) {
@@ -476,7 +476,7 @@ struct AutocompleteSettingsSection: View {
                            in: 0...600, step: 20).frame(width: 160)
                     // A fixed width keeps the slider still while the value grows from "0 ms" to "600 ms";
                     // otherwise the row reflows under the cursor and the slider jitters back and forth.
-                    Text("\(store.prefs.delayMilliseconds) ms").monospacedDigit().foregroundStyle(NookTheme.textSecondary)
+                    Text("\(store.prefs.delayMilliseconds) ms").monospacedDigit().foregroundStyle(TabwiseTheme.textSecondary)
                         .lineLimit(1)
                         .frame(width: 56, alignment: .trailing)
                 }
@@ -506,10 +506,10 @@ struct AutocompleteSettingsSection: View {
 
     private var personalSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: NookTheme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.sm) {
                 SettingText("autocomplete.instructions")
                 TextEditor(text: $instructions)
-                    .font(NookTheme.TextStyle.body)
+                    .font(TabwiseTheme.TextStyle.body)
                     .frame(minHeight: 70)
                     .onChange(of: instructions) { _, value in store.prefs.instructions = value }
                 SettingNote(tr("autocomplete.instructionsHint"))
@@ -552,10 +552,10 @@ struct AutocompleteSettingsSection: View {
 
     /// One recorded text: where and when it was written, the text, and a button to delete it.
     private func sampleRow(_ sample: CompletionSamples.Sample) -> some View {
-        HStack(alignment: .top, spacing: NookTheme.Spacing.sm) {
-            VStack(alignment: .leading, spacing: NookTheme.Spacing.xxs) {
+        HStack(alignment: .top, spacing: TabwiseTheme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
                 Text(appName(sample.app) + " · " + sample.date.formatted(date: .abbreviated, time: .shortened))
-                    .font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+                    .font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
                 Text(sample.text).lineLimit(3).textSelection(.enabled)
             }
             Spacer()
@@ -564,7 +564,7 @@ struct AutocompleteSettingsSection: View {
                 autocomplete.applyPersonalization()
             }
             .labelled(tr("autocomplete.samples.delete"))
-            .buttonStyle(.nookBorderless)
+            .buttonStyle(.tabwiseBorderless)
         }
     }
 
@@ -575,7 +575,7 @@ struct AutocompleteSettingsSection: View {
             Section {
                 SettingToggle(tr("autocomplete.everywhere"), detail: tr("autocomplete.everywhereDetail"), isOn: $store.prefs.enabledByDefault)
                 HStack {
-                    NookSearchField(prompt: tr("autocomplete.apps.search"), text: $search, style: .inline)
+                    TabwiseSearchField(prompt: tr("autocomplete.apps.search"), text: $search, style: .inline)
                     Picker("", selection: $filter) {
                         ForEach(AppFilter.allCases) { Text(tr("autocomplete.apps.filter.\($0.rawValue)")).tag($0) }
                     }
@@ -595,7 +595,7 @@ struct AutocompleteSettingsSection: View {
         }
         .task { if installed.isEmpty { installed = await InstalledApp.scan() } }
         // One app's own settings in a sheet: a row that opened in place pushed the rest of a long list away.
-        // Named from every app Nook knows, not the filtered list: switching the app off under "On" keeps its name.
+        // Named from every app Tabwise knows, not the filtered list: switching the app off under "On" keeps its name.
         .sheet(item: Binding(get: { editingApp.map { id in EditingApp(id: id, name: installed.first { $0.bundleID == id }?.name
                                                                               ?? autocomplete.seenApps[id] ?? id) } },
                              set: { editingApp = $0?.id })) { app in
@@ -652,17 +652,17 @@ struct AutocompleteSettingsSection: View {
 
     /// One app on one line: its switch, and Manage for the rest of its settings (`EditingApp`).
     private func appRow(_ app: InstalledApp) -> some View {
-        HStack(spacing: NookTheme.Spacing.md) {
+        HStack(spacing: TabwiseTheme.Spacing.md) {
             AppIcon(url: app.url)
             VStack(alignment: .leading, spacing: 1) {
                 Text(app.name)
                 if let note = note(for: app.bundleID) {
-                    Text(note).font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
+                    Text(note).font(TabwiseTheme.TextStyle.detail).foregroundStyle(TabwiseTheme.textSecondary)
                 }
             }
             Spacer()
             if let uses = store.stats.apps[app.bundleID]?.takes, uses > 0 {
-                Text(tr("autocomplete.stats.timesShort", uses)).font(NookTheme.TextStyle.detail).monospacedDigit().foregroundStyle(NookTheme.textSecondary)
+                Text(tr("autocomplete.stats.timesShort", uses)).font(TabwiseTheme.TextStyle.detail).monospacedDigit().foregroundStyle(TabwiseTheme.textSecondary)
             }
             Button(tr("settings2.manage")) { editingApp = app.bundleID }
                 .controlSize(.small)
@@ -724,8 +724,8 @@ struct AutocompleteSettingsSection: View {
                     TextField(tr("autocomplete.app.instructions"), text: siteInstructions(site), axis: .vertical).lineLimit(1...4)
                     ConfirmedButton(tr("autocomplete.apps.removeSite"), question: tr("confirm.remove", site)) { store.prefs.sites[site] = nil }
                 } label: {
-                    HStack(spacing: NookTheme.Spacing.md) {
-                        Image(icon: "globe").foregroundStyle(NookTheme.textSecondary).frame(width: 18, height: 18)
+                    HStack(spacing: TabwiseTheme.Spacing.md) {
+                        Image(icon: "globe").foregroundStyle(TabwiseTheme.textSecondary).frame(width: 18, height: 18)
                         Text(site)
                         Spacer()
                         Toggle("", isOn: siteEnabled(site)).labelsHidden().compactSwitch()
@@ -851,12 +851,12 @@ struct AutocompleteSettingsSection: View {
         let recent = stats.recent(30)
         return Group {
             Section {
-                HStack(spacing: NookTheme.Spacing.md) {
-                    NookStatTile(title: tr("autocomplete.stats.today"), value: tr("autocomplete.stats.timesShort", today.takes),
+                HStack(spacing: TabwiseTheme.Spacing.md) {
+                    TabwiseStatTile(title: tr("autocomplete.stats.today"), value: tr("autocomplete.stats.timesShort", today.takes),
                              detail: tr("autocomplete.stats.words", today.words), symbol: "sun.max.fill")
-                    NookStatTile(title: tr("autocomplete.stats.week"), value: tr("autocomplete.stats.timesShort", week.takes),
+                    TabwiseStatTile(title: tr("autocomplete.stats.week"), value: tr("autocomplete.stats.timesShort", week.takes),
                              detail: tr("autocomplete.stats.words", week.words), symbol: "calendar")
-                    NookStatTile(title: tr("autocomplete.stats.total"), value: tr("autocomplete.stats.timesShort", stats.totalTakes),
+                    TabwiseStatTile(title: tr("autocomplete.stats.total"), value: tr("autocomplete.stats.timesShort", stats.totalTakes),
                              detail: tr("autocomplete.stats.words", stats.totalWords), symbol: "sum")
                 }
             }
@@ -895,11 +895,11 @@ struct AutocompleteSettingsSection: View {
                 Section(tr("autocomplete.stats.topApps")) {
                     let most = max(top.first?.count.takes ?? 1, 1)
                     ForEach(top, id: \.bundleID) { entry in
-                        HStack(spacing: NookTheme.Spacing.md) {
+                        HStack(spacing: TabwiseTheme.Spacing.md) {
                             AppIcon(url: InstalledApp.url(of: entry.bundleID))
                             Text(appName(entry.bundleID)).frame(width: 140, alignment: .leading).lineLimit(1)
                             ProgressView(value: Double(entry.count.takes), total: Double(most)).tint(Color.accentColor)
-                            Text(tr("autocomplete.stats.timesShort", entry.count.takes)).monospacedDigit().foregroundStyle(NookTheme.textSecondary)
+                            Text(tr("autocomplete.stats.timesShort", entry.count.takes)).monospacedDigit().foregroundStyle(TabwiseTheme.textSecondary)
                                 .frame(width: 60, alignment: .trailing)
                         }
                     }
@@ -936,7 +936,7 @@ private struct AppIcon: View {
     var body: some View {
         Group {
             if let url { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable() }
-            else { Image(icon: "app.dashed").resizable().foregroundStyle(NookTheme.textSecondary) }
+            else { Image(icon: "app.dashed").resizable().foregroundStyle(TabwiseTheme.textSecondary) }
         }
         .frame(width: 20, height: 20)
     }
@@ -997,16 +997,16 @@ struct CompletionKeyRecorder: View {
 
     var body: some View {
         LabeledContent(title) {
-            HStack(spacing: NookTheme.Spacing.sm) {
+            HStack(spacing: TabwiseTheme.Spacing.sm) {
                 Button { recording ? stop() : start() } label: {
-                    if recording { Text(tr("shortcut.record")).foregroundStyle(NookTheme.textSecondary) }
+                    if recording { Text(tr("shortcut.record")).foregroundStyle(TabwiseTheme.textSecondary) }
                     else if let shortcut { Keycap(label: shortcut.label) }
-                    else { Text(tr("shortcut.off")).foregroundStyle(NookTheme.textSecondary) }
+                    else { Text(tr("shortcut.off")).foregroundStyle(TabwiseTheme.textSecondary) }
                 }
-                .buttonStyle(.nookBorderless)
+                .buttonStyle(.tabwiseBorderless)
                 if shortcut != fallback, !recording {
                     Button { shortcut = fallback } label: { Image(icon: "arrow.uturn.backward") }
-                        .buttonStyle(.nookBorderless)
+                        .buttonStyle(.tabwiseBorderless)
                         .accessibilityLabel(tr("shortcut.reset"))
                 }
             }
@@ -1049,7 +1049,7 @@ struct CompletionKeyRecorder: View {
     }
 }
 
-/// The keys of completing, shown under Settings › Shortcuts with the other keys of Nook.
+/// The keys of completing, shown under Settings › Shortcuts with the other keys of Tabwise.
 struct AutocompleteKeysSection: View {
     @ObservedObject private var store = AutocompleteStore.shared
 

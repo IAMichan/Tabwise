@@ -1,9 +1,9 @@
 import Foundation
 
-/// The small text helpers Nook's attention code shares: folding, content words, how alike two texts are, whether a text
+/// The small text helpers Tabwise's attention code shares: folding, content words, how alike two texts are, whether a text
 /// asks something, and cutting a text to a length with an ellipsis. Each used to be written again where it was needed
 /// (the think-along filter, memory, research, search, the agent notices); one copy keeps them the same everywhere.
-/// Foundation only; tested in Tests/NookTests/TextKitTests.swift.
+/// Foundation only; tested in Tests/TextKitTests.swift.
 enum TextKit {
     // MARK: Folding
 
@@ -14,7 +14,7 @@ enum TextKit {
 
     // MARK: Words
 
-    /// Words that say nothing about what a text is about, in the languages Nook speaks (English, Dutch, German, French, Spanish): the
+    /// Words that say nothing about what a text is about, in the languages Tabwise speaks (English, Dutch, German, French, Spanish): the
     /// shared base of every stopword list. A caller with words of its own to drop adds them to this set.
     static let stopwords: Set<String> = [
         // English

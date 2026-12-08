@@ -21,7 +21,7 @@ use crate::http::lines;
 use crate::i18n::{tr, trf};
 use crate::profile::{profile_for_server_model, system_memory_gb};
 use crate::provider::{clean_base_url, AIProvider};
-use crate::{NookError, Result};
+use crate::{Result, TabwiseError};
 
 /// The servers to ask, in order: the one chosen in Settings, or Ollama and then LM Studio.
 pub fn servers(settings: &AutocompleteSettings) -> Vec<AIProvider> {
@@ -59,12 +59,12 @@ fn client(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).timeout(timeout).build().unwrap_or_default()
 }
 
-fn not_running(server: AIProvider) -> NookError {
-    NookError(trf("{name} draait niet.", "{name} is not running.", &[("name", &server.title())]))
+fn not_running(server: AIProvider) -> TabwiseError {
+    TabwiseError(trf("{name} draait niet.", "{name} is not running.", &[("name", &server.title())]))
 }
 
-fn bad_status(server: AIProvider, status: u16) -> NookError {
-    NookError(trf("{name} gaf status {status}.", "{name} returned status {status}.", &[("name", &server.title()), ("status", &status)]))
+fn bad_status(server: AIProvider, status: u16) -> TabwiseError {
+    TabwiseError(trf("{name} gaf status {status}.", "{name} returned status {status}.", &[("name", &server.title()), ("status", &status)]))
 }
 
 /// The models on a local server; an error when it does not answer.
@@ -409,9 +409,9 @@ impl Engine {
             let status = response.status().as_u16();
             let object: Value = response.json().await.unwrap_or_default();
             let message = object.pointer("/error/message").or_else(|| object.get("error")).and_then(Value::as_str).unwrap_or("");
-            return Err(NookError(format!("{} {message}", bad_status(server, status)).trim().to_string()));
+            return Err(TabwiseError(format!("{} {message}", bad_status(server, status)).trim().to_string()));
         }
-        let mut stream = Box::pin(lines(response.bytes_stream().map(|r| r.map_err(|e| NookError(e.to_string())))));
+        let mut stream = Box::pin(lines(response.bytes_stream().map(|r| r.map_err(|e| TabwiseError(e.to_string())))));
         while let Some(line) = stream.next().await {
             let line = line?;
             let line = line.trim();
@@ -426,7 +426,7 @@ impl Engine {
             if let Some(error) = object.get("error") {
                 let message =
                     error.get("message").and_then(Value::as_str).or(error.as_str()).unwrap_or(tr("onbekende fout", "unknown error"));
-                return Err(NookError(format!("{}: {message}", server.title())));
+                return Err(TabwiseError(format!("{}: {message}", server.title())));
             }
             if self.target.backend == Backend::Ollama {
                 let text = object.get("response").and_then(Value::as_str).unwrap_or("");

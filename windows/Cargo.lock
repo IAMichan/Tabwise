@@ -2361,25 +2361,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
-name = "nook-autocomplete"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "autocomplete-core",
- "chrono",
- "keyring",
- "log",
- "serde",
- "serde_json",
- "sys-locale",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "tokio",
- "windows",
-]
-
-[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3769,6 +3750,25 @@ dependencies = [
  "pkg-config",
  "toml",
  "version-compare",
+]
+
+[[package]]
+name = "tabwise"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "autocomplete-core",
+ "chrono",
+ "keyring",
+ "log",
+ "serde",
+ "serde_json",
+ "sys-locale",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "windows",
 ]
 
 [[package]]

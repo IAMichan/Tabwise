@@ -85,7 +85,7 @@ jobs:
       MARKETING: ${{ needs.version.outputs.marketing }}
       DERIVED_DATA: ${{ github.workspace }}/.build/DerivedData
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Select Xcode 27
         run: |
@@ -97,7 +97,7 @@ jobs:
         run: brew install xcodegen
 
       # The Swift packages (MLX, llama.cpp, Hugging Face), cached by project.yml; Tabwise itself always rebuilds.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ env.DERIVED_DATA }}/SourcePackages
           key: release-packages-${{ hashFiles('project.yml') }}
@@ -254,7 +254,7 @@ jobs:
           xmllint --noout appcast.xml
           ls -l
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: ${{ runner.temp }}/dist/*
@@ -275,9 +275,9 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -328,7 +328,7 @@ jobs:
             "$RUNNER_TEMP/dist/latest.json"
           ls -l "$RUNNER_TEMP/dist"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: ${{ runner.temp }}/dist/*
@@ -345,7 +345,7 @@ jobs:
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

@@ -67,6 +67,8 @@ pub fn start(engine: Engine, events: Receiver<Event>, results: Sender<Event>) {
                 retries: 0,
                 last_before: None,
                 key_before: None,
+                in_flight: None,
+                pending: None,
             }
             .run(events)
         })
@@ -113,6 +115,10 @@ struct Controller {
     /// The text before the cursor at the last read, and at the last key.
     last_before: Option<String>,
     key_before: Option<String>,
+    /// The text the running request goes on from, and a newer read waiting for its answer: typing on while the model
+    /// writes does not throw its answer away; it is shown if the typed letters fit it.
+    in_flight: Option<String>,
+    pending: Option<Read>,
 }
 
 impl Controller {
@@ -127,6 +133,8 @@ impl Controller {
 
     fn clear(&mut self) {
         self.shown = None;
+        self.in_flight = None;
+        self.pending = None;
         self.hide();
         self.engine.cancel();
         self.generation += 1;
@@ -148,9 +156,7 @@ impl Controller {
                     self.continuing = false;
                     self.retries = 0;
                     self.key_before = self.last_before.clone();
-                    // A request for the text before this key is no use any more.
-                    self.engine.cancel();
-                    self.generation += 1;
+                    // The running request goes on: its answer may still fit what is typed now (see `pending`).
                     self.read_soon(self.delay());
                 }
                 Ok(Event::Shortcut) | Ok(Event::Click) | Ok(Event::Escape) => {
@@ -161,24 +167,46 @@ impl Controller {
                 Ok(Event::AcceptWord) => self.accept(false),
                 Ok(Event::AcceptAll) => self.accept(true),
                 Ok(Event::Result { generation, read, text }) => {
-                    if generation != self.generation || self.due.is_some() {
-                        log!("result dropped (newer key: gen {generation} vs {}, due {})", self.generation, self.due.is_some());
+                    if generation != self.generation {
                         continue;
                     }
+                    self.in_flight = None;
+                    let waiting = self.pending.take();
                     log!(
-                        "result for {}: {} chars, caret {:?}, font {:?}",
+                        "result for {}: {} chars{}",
                         read.field.app,
                         text.as_deref().map(str::len).unwrap_or(0),
-                        read.caret.map(|c| (c.x as i32, c.y as i32, c.height as i32)),
-                        read.font.as_ref().map(|f| f.pixels as i32)
+                        if waiting.is_some() { " (typed on meanwhile)" } else { "" }
                     );
-                    if let Some(text) = text {
-                        let shown = Shown { suggestion: CompletionSuggestion::new(text), before: read.field.before.clone(), read: *read };
-                        if let Some(g) = ghost(&shown, &shown.read) {
-                            overlay::show(Some(g));
-                            hook::arm(true);
-                            self.shown = Some(shown);
+                    let Some(text) = text else {
+                        if let Some(newer) = waiting {
+                            self.request_if_wanted(newer);
                         }
+                        continue;
+                    };
+                    let mut shown = Shown { suggestion: CompletionSuggestion::new(text), before: read.field.before.clone(), read: *read };
+                    if self.due.is_some() {
+                        // Another key is being read: `on_read` checks whether this answer still fits.
+                        self.shown = Some(shown);
+                        continue;
+                    }
+                    let at = match waiting {
+                        None => None,
+                        Some(newer) => match fit(&mut shown, &newer.field.before) {
+                            Fit::Same | Fit::TypedAlong => Some(newer),
+                            _ => {
+                                self.request_if_wanted(newer);
+                                continue;
+                            }
+                        },
+                    };
+                    if let Some(newer) = at {
+                        shown.read = newer;
+                    }
+                    if let Some(g) = ghost(&shown, &shown.read) {
+                        overlay::show(Some(g));
+                        hook::arm(true);
+                        self.shown = Some(shown);
                     }
                 }
                 Ok(Event::Settings) => {
@@ -248,6 +276,18 @@ impl Controller {
             }
         }
         self.hide();
+        // A request for a little less text is still running: wait for it, its answer may fit what was typed since.
+        if let Some(flight) = &self.in_flight {
+            let before = &read.field.before;
+            if before.starts_with(flight.as_str()) && before.len() - flight.len() <= 12 {
+                self.pending = Some(read);
+                return;
+            }
+        }
+        self.request_if_wanted(read);
+    }
+
+    fn request_if_wanted(&mut self, read: Read) {
         if self.engine.wants(&read.field) && read.caret.is_some() {
             self.request(read);
         }
@@ -256,6 +296,8 @@ impl Controller {
     fn request(&mut self, read: Read) {
         self.engine.cancel();
         self.generation += 1;
+        self.in_flight = Some(read.field.before.clone());
+        self.pending = None;
         let _ = self.jobs.send(Job { generation: self.generation, read, continuing: self.continuing });
     }
 

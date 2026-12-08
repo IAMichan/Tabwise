@@ -35,10 +35,12 @@ compares every suggestion with what really follows. Qwen3 4B Base on a laptop RT
 
 | Eagerness (tray: Hoeveel suggesties) | Shown at | Right | Wrong | First word | Whole suggestion |
 | --- | --- | --- | --- | --- | --- |
-| 0.0 (Minder) | 60% of positions | 82% | 75 | 94 ms | 119 ms |
-| **0.1 (Normaal, default)** | 63% | 80% | 88 | 90 ms | 115 ms |
-| 0.3 (Meer) | 74% | 72% | 145 | 92 ms | 119 ms |
+| 0.0 | 60% of positions | 82% | 75 | 94 ms | 119 ms |
+| 0.1 (Minder) | 63% | 80% | 88 | 90 ms | 115 ms |
+| **0.3 (Normaal, default)** | 74% | 72% | 145 | 92 ms | 119 ms |
 | 0.6 (Veel) | 86% | 64% | 214 | 103 ms | 146 ms |
+
+At 0.1 chat messages and prompts (informal, hard to predict) rarely get a suggestion, so the default is 0.3.
 
 Other models at eagerness 0.3: Qwen3.5 4B is right more often (score 3.67 against 3.19) but needs 185 ms for the first
 word on this GPU; Gemma 4 E2B (2.93) and Gemma 3 4B (2.98) are slower and not better; Qwen3 1.7B (2.30) is the fast

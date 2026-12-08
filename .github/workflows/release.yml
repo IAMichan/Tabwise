@@ -3,6 +3,8 @@
 #
 # New release: Actions › Release › Run workflow, enter the version (0.2.0, or 0.2.0-beta.1 for a pre-release). The run
 # tags the commit it builds as v<version>. Pushing a tag v<version> yourself does the same.
+# Release from main as it is: when a workflow file on main changes while a run builds, GitHub refuses to let the
+# workflow's token publish the older commit (HTTP 403 in the publish job). Start a new run from main then.
 #
 # macOS signing, best first, by the repository secrets that are set:
 #   MACOS_DEVELOPER_ID_P12 (+ _PASSWORD), with APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_PASSWORD (an app-specific password)

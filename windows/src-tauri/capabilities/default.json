@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The Settings window and the ghost-text window",
+  "windows": ["main", "ghost"],
+  "permissions": ["core:default", "core:event:default", "core:window:allow-hide", "core:window:allow-close"]
+}

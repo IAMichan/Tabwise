@@ -98,3 +98,25 @@ Choose **Model API or subscription…** in the model picker to write suggestions
 - **Your subscription:** Claude Code (`claude -p`) or Codex (`codex exec`), run headless for one answer and locked down (no tools, MCP servers, hooks, plugins, settings or saved sessions, in an empty temporary folder; `AgentCLI`). The program is found in the usual install folders or through your login shell (`AgentLocator`).
 
 The model reads the same prompt as a local model (instructions, facts about you, earlier writing, the window and the text around the field) and is asked to write back the end of the text (400 characters) followed by its continuation, because APIs trim the space at the start of an answer; the suggestion is what follows the text written back (`RemoteCompletion.continuation`). It asks once typing pauses: 450 ms for an API, 150 ms for a server on this Mac, 700 ms for a subscription (starting the agent takes seconds). One request at a time: a newer key drops the one before. Each suggestion is a request on your account, so nothing is written ahead, and other words for a selected word only come from a model on this Mac. Settings says plainly what leaves the Mac, and **Test** asks the model once.
+
+## Windows
+
+The Windows app in [`windows/`](../windows/README.md) is Nook's Tauri port of Autocomplete Anywhere as a tray app of its
+own. It has been compiled and unit-tested on Windows in CI, but not yet tried on a real Windows PC.
+
+- **Logic:** the platform-free parts live in `windows/core/src/autocomplete/` with unit tests: `suggestion`, `prompt`,
+  `privacy`, `prefs` (per-app and per-site rules; terminals, code editors and password managers are off by default),
+  `stats` (counts only), `session`, `emoji`, `spelling` and `learning` (writing samples sealed with a key in the Windows
+  Credential Manager).
+- **Model:** no `llama.cpp`. Suggestions come from a local server: Ollama (`/api/generate` with `raw: true`, greedy, a
+  small `num_predict`, `keep_alive`, streamed and cancelled by the next key) or LM Studio (`/v1/completions`). The
+  server, the model and both addresses are set in Settings; **Automatic** tries Ollama first, then LM Studio. When the
+  server returns `logprobs`, the Mac's certainty thresholds apply (`ConfidenceGate`). Nothing goes to a remote service.
+- **Platform:** a low-level keyboard hook (`WH_KEYBOARD_LL`, plus `WH_MOUSE_LL` for clicks) swallows only the accept
+  keys, Escape and the picker's keys while something is on screen. The focused field is read with UI Automation;
+  password fields, apps with more rights and the secure desktop are skipped. Accepted text is typed with `SendInput`
+  (`KEYEVENTF_UNICODE`), never through the clipboard. The ghost text and the emoji card are a transparent,
+  click-through, topmost window excluded from capture.
+- **Not on Windows yet:** text on screen as context, typo fixes, word alternatives, behavior on battery, token healing
+  and writing ahead, MLX models and the personal model, models outside the PC (model APIs and subscriptions), and the
+  About you facts.

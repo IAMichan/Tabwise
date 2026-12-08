@@ -25,8 +25,8 @@ final class GhostOverlay {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        // Above the notch too: Nook's own fields there get suggestions as well.
-        panel.level = NSWindow.Level(rawValue: NotchPanel.notchLevel.rawValue + 1)
+        // Above the menu bar and other apps' floating panels, so a suggestion is never covered.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false

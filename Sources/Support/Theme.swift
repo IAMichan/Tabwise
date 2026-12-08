@@ -1,0 +1,96 @@
+import AppKit
+import SwiftUI
+
+/// The app's colors, type, radii and spacing, in one place. Built on the system's own colors so the app follows the
+/// Mac's light or dark appearance and accent color.
+enum NookTheme {
+    // MARK: Colors
+
+    /// Primary text.
+    static let paper = Color.primary
+    static let textStrong = Color.primary
+    static let textSecondary = Color.secondary
+    static let textTertiary = Color(nsColor: .tertiaryLabelColor)
+    static let mint = Color(nsColor: .systemGreen)
+    static let amber = Color(nsColor: .systemOrange)
+    static let coral = Color(nsColor: .systemRed)
+    /// A recessed background, for a text box or a code block.
+    static let well = Color(nsColor: .textBackgroundColor).opacity(0.6)
+    /// A faint fill, behind a tag.
+    static let smoke = Color.primary.opacity(0.07)
+
+    // MARK: Type
+
+    static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight) }
+    static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+
+    enum TextStyle {
+        static let body = Font.body
+        static let detail = Font.callout
+        static let label = Font.callout.weight(.medium)
+        static let caption = Font.caption
+    }
+
+    // MARK: Layout
+
+    enum Spacing {
+        static let xxs: CGFloat = 2
+        static let xs: CGFloat = 4
+        static let sm: CGFloat = 6
+        static let md: CGFloat = 10
+        static let lg: CGFloat = 14
+    }
+
+    enum Radius {
+        static let chip: CGFloat = 5
+        static let control: CGFloat = 7
+        static let card: CGFloat = 10
+    }
+}
+
+extension Image {
+    /// An SF Symbol by name.
+    init(icon symbol: String) { self.init(systemName: symbol) }
+}
+
+extension Label where Title == Text, Icon == Image {
+    init(_ title: String, icon symbol: String) { self.init(title, systemImage: symbol) }
+}
+
+extension View {
+    /// A filled rounded rectangle behind the view.
+    func roundedBackground(_ fill: some ShapeStyle, radius: CGFloat) -> some View {
+        background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(fill))
+    }
+
+    /// A rounded border drawn inside the view's edge.
+    func roundedStrokeBorder<Stroke: ShapeStyle>(_ stroke: Stroke, radius: CGFloat, lineWidth: CGFloat = 1) -> some View {
+        overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(stroke, lineWidth: lineWidth))
+    }
+
+    /// A text field on a Settings row.
+    func settingsField() -> some View { textFieldStyle(.roundedBorder) }
+
+    /// A row that belongs to the switch above it: indented under it.
+    func settingsDependent() -> some View { padding(.leading, NookTheme.Spacing.lg) }
+
+    /// A small switch, for a toggle in a list row.
+    func compactSwitch() -> some View { toggleStyle(.switch).controlSize(.mini) }
+}
+
+extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle {
+    static var nookProminent: BorderedProminentButtonStyle { .borderedProminent }
+}
+
+extension PrimitiveButtonStyle where Self == BorderlessButtonStyle {
+    static var nookBorderless: BorderlessButtonStyle { .borderless }
+}
+
+extension TimelineSchedule where Self == PeriodicTimelineSchedule {
+    /// A redraw every `interval` seconds, for a status that is looked at again while it is on screen.
+    static func nookTicks(every interval: TimeInterval) -> PeriodicTimelineSchedule {
+        .periodic(from: .now, by: interval)
+    }
+}

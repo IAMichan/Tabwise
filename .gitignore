@@ -1,0 +1,7 @@
+.DS_Store
+*.xcodeproj
+Config/Signing.local.xcconfig
+build/
+.build/
+DerivedData/
+xcuserdata/

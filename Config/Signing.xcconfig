@@ -1,0 +1,10 @@
+// Code signing for local builds.
+//
+// By default the app is signed ad hoc ("-"), so it builds without an Apple account. An ad-hoc signature changes with
+// every build, and macOS then asks for Accessibility and Screen Recording again. Config/local-signing.sh runs before
+// every `xcodegen` and writes Signing.local.xcconfig (not in git) with your team when an Apple Development
+// certificate is in your keychain.
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "Signing.local.xcconfig"

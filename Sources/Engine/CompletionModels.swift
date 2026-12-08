@@ -32,9 +32,12 @@ enum CompletionModelLocator {
     /// Model types that cannot write text.
     static let notTextModels: Set<String> = ["bert", "nomic-bert", "jina-bert-v2", "t5encoder", "clip", "wavtokenizer-dec"]
 
-    static func foundModels(home: URL = FileManager.default.homeDirectoryForCurrentUser, minimumBytes: Int64 = 50_000_000) -> [CompletionModelFile] {
+    /// - Parameter ownFolder: the app's own support folder, whose models `nookModels` lists; nil for the real one.
+    static func foundModels(home: URL = FileManager.default.homeDirectoryForCurrentUser, ownFolder: URL? = nil,
+                            minimumBytes: Int64 = 50_000_000) -> [CompletionModelFile] {
         let library = home.appendingPathComponent("Library", isDirectory: true)
-        let nook = library.appendingPathComponent("Application Support/Nook", isDirectory: true).standardizedFileURL.path
+        // The app's own models folder is listed by `nookModels`; Nook's (Application Support/Nook) is found like any other.
+        let own = (ownFolder ?? NookPaths.supportDirectory).standardizedFileURL.path
         let roots: [(URL, Int)] = [
             (library.appendingPathComponent("Application Support", isDirectory: true), 6),
             (library.appendingPathComponent("Caches", isDirectory: true), 5),
@@ -45,7 +48,7 @@ enum CompletionModelLocator {
         ]
         var seen = Set<String>()
         let files = roots.flatMap { ggufFiles(in: $0.0, maxDepth: $0.1) }
-            .filter { !$0.standardizedFileURL.path.hasPrefix(nook) }
+            .filter { !$0.standardizedFileURL.path.hasPrefix(own) }
             .filter { seen.insert($0.resolvingSymlinksInPath().path).inserted }
         return files.compactMap { model(at: $0, source: .found) }
             .filter { $0.bytes >= minimumBytes && !notTextModels.contains($0.info?.architecture ?? "") }
@@ -127,46 +130,30 @@ enum CompletionModelLocator {
     }
 }
 
-/// What autocomplete runs on: a GGUF file through llama.cpp, or the model Nook's brain already downloaded (MLX).
+/// What autocomplete runs on: a GGUF file through llama.cpp.
 enum CompletionSource: Equatable {
     case gguf(CompletionModelFile)
-    case brain(id: String, title: String)
 
-    /// Stored in the settings as the model choice: a file path, or "brain:" and the model's id.
+    /// Stored in the settings as the model choice: the file's path.
     var identity: String {
         switch self {
         case .gguf(let file): return file.url.path
-        case .brain(let id, _): return Self.brainPrefix + id
         }
     }
 
     var title: String {
         switch self {
         case .gguf(let file): return file.title
-        case .brain(_, let title): return title
         }
     }
 
-    static let brainPrefix = "brain:"
-
     /// The source to use.
     /// - Parameters:
-    ///   - stored: the setting: empty for automatic, a GGUF path, or "brain:<id>".
-    ///   - files: GGUF files found on this Mac and in Nook's folder, best first.
-    ///   - brainModels: the brain's installed models (id, title).
-    ///   - preferredBrain: the model the brain uses now, when it is one of them.
-    /// Automatic takes a GGUF model found on this Mac, then one in Nook's folder, then the brain's model: every Mac with a
-    /// local brain can complete without downloading anything.
-    static func resolve(stored: String, files: [CompletionModelFile], brainModels: [(id: String, title: String)],
-                        preferredBrain: String?) -> CompletionSource? {
-        if stored.hasPrefix(brainPrefix) {
-            let id = String(stored.dropFirst(brainPrefix.count))
-            return brainModels.first { $0.id == id }.map { .brain(id: $0.id, title: $0.title) }
-        }
-        if !stored.isEmpty { return CompletionModelLocator.resolve(storedPath: stored, candidates: files).map { .gguf($0) } }
-        if let file = CompletionModelLocator.resolve(storedPath: "", candidates: files) { return .gguf(file) }
-        let brain = brainModels.first { $0.id == preferredBrain } ?? brainModels.first
-        return brain.map { .brain(id: $0.id, title: $0.title) }
+    ///   - stored: the setting: empty for automatic, or a GGUF path.
+    ///   - files: GGUF files found on this Mac and in the app's folder, best first.
+    /// Automatic takes the best GGUF model found on this Mac, then one in the app's own folder.
+    static func resolve(stored: String, files: [CompletionModelFile]) -> CompletionSource? {
+        CompletionModelLocator.resolve(storedPath: stored, candidates: files).map { .gguf($0) }
     }
 }
 

@@ -1,7 +1,7 @@
 import Foundation
 
-/// A model that continues text for autocomplete. Two kinds: `LlamaCompleter` (a GGUF file through llama.cpp) and
-/// `BrainCompleter` (the model Nook's brain downloaded, through MLX). Both work the same way: a certainty threshold, the
+/// A model that continues text for autocomplete: `LlamaCompleter` (a GGUF file through llama.cpp). An engine works this
+/// way: a certainty threshold, the
 /// prompt kept in the model's cache between keys, a bonus for the user's own words, other words to pick, and the candidates
 /// that start with the next likeliest words written side by side in one batch, the surest shown (see `CompletionRanking`).
 protocol CompletionEngine: AnyObject, Sendable {

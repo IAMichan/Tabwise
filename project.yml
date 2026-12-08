@@ -1,0 +1,87 @@
+name: NookAutocomplete
+options:
+  bundleIdPrefix: nl.imdigital
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  xcodeVersion: "27.2"
+  # Gives local builds a stable signing identity, so macOS keeps granted permissions (see Config/local-signing.sh).
+  preGenCommand: sh Config/local-signing.sh
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  LlamaSwift:
+    # llama.cpp as a ready-built xcframework (MIT): runs the GGUF model autocomplete writes with.
+    url: https://github.com/mattt/llama.swift
+    exactVersion: 2.10549.0
+targets:
+  NookAutocomplete:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: LlamaSwift
+        product: LlamaSwift
+    info:
+      path: Sources/App/Info.plist
+      properties:
+        CFBundleName: Nook Autocomplete
+        CFBundleDisplayName: Nook Autocomplete
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSUIElement: true
+        LSMinimumSystemVersion: "15.0"
+    entitlements:
+      path: Sources/App/NookAutocomplete.entitlements
+      properties:
+        # Reading the focused field (Accessibility), listening to keys (CGEventTap) and reading the window around the
+        # field (ScreenCaptureKit) are not possible from the sandbox.
+        com.apple.security.app-sandbox: false
+        com.apple.security.network.client: true
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: Nook Autocomplete
+        PRODUCT_MODULE_NAME: NookAutocomplete
+        PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.nook.autocomplete
+        # Hardened runtime: other programs cannot inject code and inherit its Accessibility and screen access.
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+  # The engine's tests. The sources are compiled into the test bundle itself (everything but the app's entry point), so
+  # no app host is launched: a test never starts the key listener or opens a window.
+  NookAutocompleteTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+      - path: Sources
+        excludes:
+          - "App/**"
+    dependencies:
+      - package: LlamaSwift
+        product: LlamaSwift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.nook.autocomplete.tests
+schemes:
+  NookAutocomplete:
+    build:
+      targets:
+        NookAutocomplete: all
+        NookAutocompleteTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - NookAutocompleteTests

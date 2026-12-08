@@ -120,22 +120,16 @@ struct CompletionPreferences: Codable, Equatable {
     /// The words taken today, next to Nook's icon in the menu bar.
     var menuBarCount = false
 
-    // Model: a GGUF path, "brain:<id>" for the brain's model, or empty for automatic (see CompletionSource.resolve).
+    // Model: a GGUF path, or empty for automatic (see CompletionSource.resolve).
     var modelPath = ""
-    /// A LoRA adapter (GGUF) for a GGUF model, applied on top of it; empty for none. The brain's MLX model takes none.
+    /// A LoRA adapter (GGUF) for the model, applied on top of it; empty for none.
     var loraAdapterPath = ""
-
-    // Nook's composers (`ComposerCompletion`): suggestions while you write to an agent or to Nook, also with autocomplete off
-    // elsewhere, with a model of their own (`ComposerCompletion.Choice.stored`; empty: autocomplete's model).
-    var composerSuggestions = true
-    var composerModel = ""
 
     // Context
     var windowContext = true
     /// The text around the field in the window being written in (see `CompletionScreenCapture`, or Accessibility without it).
     var screenContext = true
     var clipboardContext = false
-    var memoryContext = true
 
     // Personal
     var instructions = ""
@@ -145,11 +139,6 @@ struct CompletionPreferences: Codable, Equatable {
     /// field already held or a paste.
     var learnWithoutSuggestion = true
     var personalStrength = 0.3
-    /// Write with the personal adapter trained on this Mac (see `CompletionAdapter`), when there is one for the model.
-    var personalAdapter = true
-    /// Train the personal adapter on the messages you sent in the chats Nook reads too, not only on what autocomplete
-    /// recorded.
-    var adapterFromChats = true
     /// The hints on the General page to turn on learning and to fill in instructions were put away with "Not now".
     var personalHintsDismissed = false
 

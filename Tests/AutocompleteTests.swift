@@ -57,18 +57,22 @@ final class AutocompleteTests: XCTestCase {
     func testFindsTextModelsOnThisMac() throws {
         let home = try makeHome()
         let models = home.appendingPathComponent("Library/Application Support/SomeWriter/Models", isDirectory: true)
+        let own = home.appendingPathComponent("Library/Application Support/Nook Autocomplete", isDirectory: true)
+        let mine = own.appendingPathComponent("Autocomplete/Models", isDirectory: true)
         let nook = home.appendingPathComponent("Library/Application Support/Nook/Autocomplete/Models", isDirectory: true)
         let studio = home.appendingPathComponent(".lmstudio/models/qwen", isDirectory: true)
-        for folder in [models, nook, studio] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        for folder in [models, mine, nook, studio] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         try sampleGGUF().write(to: models.appendingPathComponent("qwen.gguf"))
         try sampleGGUF().write(to: models.appendingPathComponent("vision-mmproj.gguf"))
         try Data("junk".utf8).write(to: models.appendingPathComponent("broken.gguf"))
         try sampleGGUF(architecture: "nomic-bert").write(to: models.appendingPathComponent("embedding.gguf"))
-        try sampleGGUF().write(to: nook.appendingPathComponent("own.gguf"))
+        try sampleGGUF().write(to: mine.appendingPathComponent("own.gguf"))
+        try sampleGGUF().write(to: nook.appendingPathComponent("nook.gguf"))
         try sampleGGUF().write(to: studio.appendingPathComponent("studio.gguf"))
 
-        let found = CompletionModelLocator.foundModels(home: home, minimumBytes: 0)
-        XCTAssertEqual(Set(found.map { $0.url.lastPathComponent }), ["qwen.gguf", "studio.gguf"], "Nook's own folder, projectors, embeddings and broken files are left out")
+        let found = CompletionModelLocator.foundModels(home: home, ownFolder: own, minimumBytes: 0)
+        XCTAssertEqual(Set(found.map { $0.url.lastPathComponent }), ["qwen.gguf", "nook.gguf", "studio.gguf"],
+                       "the app's own folder, projectors, embeddings and broken files are left out; Nook's models are found")
         XCTAssertTrue(found.allSatisfy { $0.source == .found })
         XCTAssertEqual(found.first?.title, "Qwen3 0.6B")
         XCTAssertTrue(CompletionModelLocator.foundModels(home: home).isEmpty, "test files are far below the size of a language model")
@@ -85,23 +89,16 @@ final class AutocompleteTests: XCTestCase {
         XCTAssertNil(CompletionModelLocator.resolve(storedPath: "", candidates: []))
     }
 
-    func testSourceFallsBackToTheBrainModel() throws {
+    func testSourcePicksAGGUFModel() throws {
         let home = try makeHome()
         let file = home.appendingPathComponent("base.gguf")
         try sampleGGUF().write(to: file)
         let gguf = try XCTUnwrap(CompletionModelLocator.model(at: file, source: .found))
-        let brains = [(id: "mlx-community/gemma", title: "Gemma"), (id: "mlx-community/qwen", title: "Qwen")]
 
-        XCTAssertEqual(CompletionSource.resolve(stored: "", files: [gguf], brainModels: brains, preferredBrain: nil)?.identity, file.path,
-                       "a GGUF model goes first")
-        XCTAssertEqual(CompletionSource.resolve(stored: "", files: [], brainModels: brains, preferredBrain: "mlx-community/qwen"),
-                       .brain(id: "mlx-community/qwen", title: "Qwen"), "without one, the model the brain uses")
-        XCTAssertEqual(CompletionSource.resolve(stored: "", files: [], brainModels: brains, preferredBrain: "apple")?.title, "Gemma")
-        XCTAssertEqual(CompletionSource.resolve(stored: "brain:mlx-community/gemma", files: [gguf], brainModels: brains, preferredBrain: nil),
-                       .brain(id: "mlx-community/gemma", title: "Gemma"), "a chosen brain model wins over a GGUF file")
-        XCTAssertNil(CompletionSource.resolve(stored: "brain:gone", files: [gguf], brainModels: brains, preferredBrain: nil))
-        XCTAssertNil(CompletionSource.resolve(stored: "", files: [], brainModels: [], preferredBrain: nil))
-        XCTAssertEqual(CompletionSource.brain(id: "x", title: "X").identity, "brain:x")
+        XCTAssertEqual(CompletionSource.resolve(stored: "", files: [gguf])?.identity, file.path, "automatic takes the file found")
+        XCTAssertEqual(CompletionSource.resolve(stored: file.path, files: [])?.identity, file.path, "a chosen file is used as it is")
+        XCTAssertNil(CompletionSource.resolve(stored: "", files: []))
+        XCTAssertNil(CompletionSource.resolve(stored: home.appendingPathComponent("gone.gguf").path, files: []))
     }
 
     func testRecommendedModelIsGemmaForDutch() {

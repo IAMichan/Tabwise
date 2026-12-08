@@ -1,0 +1,77 @@
+# Nook Autocomplete
+
+Suggestions as you type, in any Mac app. A model on your Mac reads the sentence you are writing and shows how it goes
+on as gray text at the cursor. **Tab** takes the next word, **⇧Tab** the whole suggestion, and typing what it says keeps
+the rest. Nothing you type leaves your Mac.
+
+Nook Autocomplete is the autocomplete of [Nook](https://github.com/IAMichan/Nook) as an app of its own: a small menu bar
+app without the rest of Nook. Nook keeps its own copy.
+
+## What it does
+
+- Inline suggestions in any app, with the font, size and color of the text you type in.
+- 100% local: a GGUF model through `llama.cpp` on Metal. It finds the models already on your Mac (Nook's, LM Studio's,
+  the Hugging Face and llama.cpp caches), or downloads a recommended one in Settings.
+- Instructions for all apps, per app and per website; apps and sites can be turned off one by one.
+- Context from the window you write in (the mail you reply to, the chat), the window title, and optionally the
+  clipboard.
+- Learns from your own writing, encrypted on this Mac (the key lives in your Keychain).
+- An emoji picker (`:smile`), typo fixes, other words for a selected word, and statistics.
+- Pauses on battery by default, or runs lighter there.
+
+See [docs/AUTOCOMPLETE.md](docs/AUTOCOMPLETE.md) for how it works.
+
+## Requirements
+
+- macOS 15 or later, Apple silicon recommended.
+- Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+## Build and run
+
+```sh
+xcodegen
+open NookAutocomplete.xcodeproj
+```
+
+Or from the command line:
+
+```sh
+xcodegen
+xcodebuild -project NookAutocomplete.xcodeproj -scheme NookAutocomplete -configuration Release \
+  -derivedDataPath .build/DerivedData build
+open ".build/DerivedData/Build/Products/Release/Nook Autocomplete.app"
+```
+
+`xcodegen` runs `Config/local-signing.sh` first: with an Apple Development certificate in your keychain, builds are
+signed with it, so macOS keeps the permissions you grant across builds. Without one the app is signed ad hoc and macOS
+asks again after every build.
+
+On first launch, Settings opens. Turn autocomplete on and allow:
+
+- **Accessibility** — to read the field you type in and type the words you take.
+- **Input Monitoring** — to follow your keys (listen only; it never holds a key back).
+- **Screen Recording** (optional) — to read the text around the field, such as the message you reply to.
+
+## Test
+
+```sh
+xcodegen
+xcodebuild -project NookAutocomplete.xcodeproj -scheme NookAutocomplete -derivedDataPath .build/DerivedData test
+```
+
+The tests compile the sources straight into the test bundle, so no app is launched: they never start the key listener
+or open a window.
+
+## Layout
+
+| Folder | What is in it |
+| --- | --- |
+| `Sources/App` | The menu bar app: its icon and menu, and the Settings window. |
+| `Sources/Engine` | Autocomplete itself: key listener, field reader, prompt, `llama.cpp` engine, overlay, learning. |
+| `Sources/Settings` | The Settings pages. |
+| `Sources/Support` | Texts in five languages (en, nl, de, fr, es), theme and settings components, permissions, storage. |
+| `Tests` | Unit tests for the engine and the texts. |
+
+## License
+
+MIT, like Nook. `llama.cpp` (via [llama.swift](https://github.com/mattt/llama.swift)) is MIT licensed.

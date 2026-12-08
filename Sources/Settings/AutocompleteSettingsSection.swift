@@ -2,12 +2,12 @@ import SwiftUI
 import Charts
 import UniformTypeIdentifiers
 
-/// Settings › Intelligence › Autocomplete and its detail pages: suggestions as you type in any app, with a GGUF model on this Mac or
-/// the brain's own model. One page per part (general, apps, style, playground, statistics), never tabs.
+/// The Settings pages: suggestions as you type in any app, with a GGUF model on this Mac. One page per part (general, apps,
+/// style, playground, statistics), picked in the sidebar.
 struct AutocompleteSettingsSection: View {
     /// The page this shows.
     let page: AutocompleteSettingsTab
-    @EnvironmentObject private var app: AppModel
+    @ObservedObject private var navigation = SettingsNavigation.shared
     @ObservedObject private var store = AutocompleteStore.shared
     @ObservedObject private var autocomplete = AutocompleteController.shared
     @ObservedObject private var downloads = CompletionDownloads.shared
@@ -37,8 +37,6 @@ struct AutocompleteSettingsSection: View {
         Group {
             if page == .general {
                 enableSection
-                // On its own switch, whether or not autocomplete runs in other apps.
-                ComposerAutocompleteSection()
             }
             if store.prefs.enabled {
                 switch page {
@@ -54,7 +52,6 @@ struct AutocompleteSettingsSection: View {
                 case .style:
                     contextSection
                     personalSection
-                    AutocompleteAdapterSection()
                     extrasSection
                 case .playground:
                     AutocompletePlaygroundSection()
@@ -180,7 +177,7 @@ struct AutocompleteSettingsSection: View {
                             .settingsDependent()
                         }
                         Button(tr("autocomplete.hint.instructionsAdd")) {
-                            app.openSettings(section: .autocompleteStyle, highlight: "autocomplete.instructions")
+                            navigation.page = .style
                         }
                     }
                 }
@@ -199,7 +196,6 @@ struct AutocompleteSettingsSection: View {
     private func sourceLabel(_ source: CompletionSource) -> String {
         switch source {
         case .gguf(let file): return sourceLabel(file.source)
-        case .brain: return tr("autocomplete.source.brain")
         }
     }
 
@@ -216,13 +212,10 @@ struct AutocompleteSettingsSection: View {
         Section {
             Picker(tr("autocomplete.model"), selection: $store.prefs.modelPath) {
                 Text(tr("autocomplete.modelAuto")).tag("")
-                ForEach(autocomplete.brainModels, id: \.id) { model in
-                    Text("\(model.title) · \(tr("autocomplete.source.brain"))").tag(CompletionSource.brainPrefix + model.id)
-                }
                 ForEach(autocomplete.candidates) { model in
                     Text("\(model.title) · \(model.sizeText) · \(sourceLabel(model.source))").tag(model.url.path)
                 }
-                if !store.prefs.modelPath.isEmpty, !store.prefs.modelPath.hasPrefix(CompletionSource.brainPrefix),
+                if !store.prefs.modelPath.isEmpty,
                    !autocomplete.candidates.contains(where: { $0.url.path == store.prefs.modelPath }) {
                     Text((store.prefs.modelPath as NSString).lastPathComponent).tag(store.prefs.modelPath)
                 }
@@ -235,22 +228,20 @@ struct AutocompleteSettingsSection: View {
                     VStack(alignment: .trailing) { modelFileButtons }
                 }
             }
-            if !store.prefs.modelPath.hasPrefix(CompletionSource.brainPrefix) {
-                LabeledContent {
-                    HStack {
-                        Text(store.prefs.loraAdapterPath.isEmpty ? tr("autocomplete.lora.none") : (store.prefs.loraAdapterPath as NSString).lastPathComponent)
-                            .foregroundStyle(NookTheme.textSecondary)
-                            .lineLimit(1)
-                        Button(tr("autocomplete.lora.choose")) { chooseFile(adapter: true) }
-                        if !store.prefs.loraAdapterPath.isEmpty {
-                            Button(tr("autocomplete.lora.remove")) { store.prefs.loraAdapterPath = "" }
-                        }
+            LabeledContent {
+                HStack {
+                    Text(store.prefs.loraAdapterPath.isEmpty ? tr("autocomplete.lora.none") : (store.prefs.loraAdapterPath as NSString).lastPathComponent)
+                        .foregroundStyle(NookTheme.textSecondary)
+                        .lineLimit(1)
+                    Button(tr("autocomplete.lora.choose")) { chooseFile(adapter: true) }
+                    if !store.prefs.loraAdapterPath.isEmpty {
+                        Button(tr("autocomplete.lora.remove")) { store.prefs.loraAdapterPath = "" }
                     }
-                } label: {
-                    SettingInfoLabel(tr("autocomplete.lora"), info: tr("autocomplete.lora.detail"))
                 }
-                .onChange(of: store.prefs.loraAdapterPath) { _, _ in autocomplete.refresh() }
+            } label: {
+                SettingInfoLabel(tr("autocomplete.lora"), info: tr("autocomplete.lora.detail"))
             }
+            .onChange(of: store.prefs.loraAdapterPath) { _, _ in autocomplete.refresh() }
         } header: {
             SettingsSectionTitle(tr("autocomplete.section.model"), info: tr("autocomplete.modelFooter"))
         }
@@ -345,7 +336,7 @@ struct AutocompleteSettingsSection: View {
         return autocomplete.candidates.first { $0.url.lastPathComponent == model.fileName }?.url
     }
 
-    private var recommended: CompletionCatalogModel { CompletionCatalogModel.recommended(memoryGB: EmbeddedModel.memoryGB) }
+    private var recommended: CompletionCatalogModel { CompletionCatalogModel.recommended(memoryGB: SystemMemory.gigabytes) }
 
     private func downloadRow(_ model: CompletionCatalogModel) -> some View {
         let here = presentFile(model)
@@ -366,7 +357,7 @@ struct AutocompleteSettingsSection: View {
                 if downloads.downloading == model {
                     Text(downloads.progressText).font(NookTheme.TextStyle.detail).monospacedDigit().foregroundStyle(NookTheme.textSecondary)
                 } else if model.sizeGB > 0 {
-                    Text("\(String(format: "%.1f", model.sizeGB)) GB · \(tr(model.noteKey))\(model.minimumMemoryGB > EmbeddedModel.memoryGB ? " · " + tr("autocomplete.download.tooBig", model.minimumMemoryGB) : "")")
+                    Text("\(String(format: "%.1f", model.sizeGB)) GB · \(tr(model.noteKey))\(model.minimumMemoryGB > SystemMemory.gigabytes ? " · " + tr("autocomplete.download.tooBig", model.minimumMemoryGB) : "")")
                         .font(NookTheme.TextStyle.detail).foregroundStyle(NookTheme.textSecondary)
                 }
             }
@@ -466,7 +457,6 @@ struct AutocompleteSettingsSection: View {
     private var contextSection: some View {
         Section {
             SettingToggle(tr("autocomplete.context.window"), detail: tr("autocomplete.context.windowDetail"), isOn: $store.prefs.windowContext)
-            SettingToggle(tr("autocomplete.context.memory"), detail: tr("autocomplete.context.memoryDetail"), isOn: $store.prefs.memoryContext)
             SettingToggle(tr("autocomplete.context.screen"), detail: tr("autocomplete.context.screenDetail"), isOn: $store.prefs.screenContext)
             SettingToggle(tr("autocomplete.context.clipboard"), detail: tr("autocomplete.context.clipboardDetail"), isOn: $store.prefs.clipboardContext)
         } header: {
@@ -697,7 +687,7 @@ struct AutocompleteSettingsSection: View {
                     ConfirmedButton(tr("autocomplete.apps.removeSite"), question: tr("confirm.remove", site)) { store.prefs.sites[site] = nil }
                 } label: {
                     HStack(spacing: NookTheme.Spacing.md) {
-                        SiteIcon(domain: site, fallback: "globe", tint: NookTheme.textSecondary, size: 18)
+                        Image(icon: "globe").foregroundStyle(NookTheme.textSecondary).frame(width: 18, height: 18)
                         Text(site)
                         Spacer()
                         Toggle("", isOn: siteEnabled(site)).labelsHidden().compactSwitch()
@@ -840,7 +830,7 @@ struct AutocompleteSettingsSection: View {
                 } else {
                     Chart(recent, id: \.date) { entry in
                         BarMark(x: .value("Dag", entry.date, unit: .day), y: .value("Keer", entry.day.takes))
-                            .foregroundStyle(SettingsSection.autocomplete.tileColors.1.gradient)
+                            .foregroundStyle(Color.accentColor.gradient)
                             .cornerRadius(3)
                     }
                     .chartXAxis {
@@ -870,7 +860,7 @@ struct AutocompleteSettingsSection: View {
                         HStack(spacing: NookTheme.Spacing.md) {
                             AppIcon(url: InstalledApp.url(of: entry.bundleID))
                             Text(appName(entry.bundleID)).frame(width: 140, alignment: .leading).lineLimit(1)
-                            ProgressView(value: Double(entry.count.takes), total: Double(most)).tint(SettingsSection.autocomplete.tileColors.1)
+                            ProgressView(value: Double(entry.count.takes), total: Double(most)).tint(Color.accentColor)
                             Text(tr("autocomplete.stats.timesShort", entry.count.takes)).monospacedDigit().foregroundStyle(NookTheme.textSecondary)
                                 .frame(width: 60, alignment: .trailing)
                         }
@@ -907,7 +897,7 @@ private struct AppIcon: View {
 
     var body: some View {
         Group {
-            if let url { Image(nsImage: FileIcons.icon(url.path)).resizable() }
+            if let url { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable() }
             else { Image(icon: "app.dashed").resizable().foregroundStyle(NookTheme.textSecondary) }
         }
         .frame(width: 20, height: 20)

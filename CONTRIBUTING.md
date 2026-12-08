@@ -25,6 +25,7 @@ If you want to work on something bigger, open an issue first (or comment on one)
    - **Windows:** in `windows/`, `npm run check && npm test`, then `cargo fmt --all --check`,
      `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`
 5. Open a pull request with the template. CI builds and tests the Mac app and the Windows app; a maintainer reviews it.
+   Once merged it ships by itself in the next release (see the README's Download section for the `release:` labels).
 
 ## Conventions
 

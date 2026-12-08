@@ -5,12 +5,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::autocomplete::AutocompleteSettings;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// "en", "nl", "de", "fr" or "es"; empty follows the system language.
     pub app_language: String,
     pub autocomplete: AutocompleteSettings,
+    /// A newer release downloads and installs by itself once the PC is left alone for a moment (`updates.rs`). Off:
+    /// it waits in the tray menu.
+    pub install_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { app_language: String::new(), autocomplete: AutocompleteSettings::default(), install_updates: true }
+    }
 }
 
 impl Settings {
@@ -45,6 +54,7 @@ mod tests {
         std::fs::write(&path, br#"{"autocomplete":{"enabled":true}}"#).unwrap();
         let loaded = Settings::load(&path);
         assert!(loaded.autocomplete.enabled);
+        assert!(loaded.install_updates, "a file from before the setting installs updates by itself");
         assert_eq!(loaded.autocomplete.max_words, 8);
         loaded.save(&path).unwrap();
         assert_eq!(Settings::load(&path), loaded);

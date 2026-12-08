@@ -71,7 +71,9 @@ targets:
         # so a build from source never replaces itself with a release.
         SUPublicEDKey: "LZuCm8sPWB9xMVvUxtEuT7Jd+tVqyJHk+NXGSKHhmA0="
         SUEnableAutomaticChecks: true
-        SUScheduledCheckInterval: 86400
+        # Download and install updates by themselves (AppUpdater installs at a quiet moment); every six hours.
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 21600
     entitlements:
       path: Sources/App/Tabwise.entitlements
       properties:

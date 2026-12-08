@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings › General › Updates: the version, checking by itself, and checking now.
+/// Settings › General › Updates: the version, updating by itself, and checking now.
 struct UpdatesSection: View {
     @ObservedObject private var updates = UpdateState.shared
 
@@ -21,6 +21,6 @@ struct UpdatesSection: View {
     }
 
     private var automatic: Binding<Bool> {
-        Binding { updates.automaticallyChecks } set: { updates.setAutomaticallyChecks($0) }
+        Binding { updates.automaticallyUpdates } set: { updates.setAutomaticallyUpdates($0) }
     }
 }

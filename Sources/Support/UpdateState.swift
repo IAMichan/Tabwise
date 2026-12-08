@@ -8,12 +8,14 @@ final class UpdateState: ObservableObject {
 
     /// A downloaded release can update itself; a build from source has no feed and updates through git.
     @Published var isAvailable = false
-    /// A newer version that was found while Tabwise was in the background: the menu offers it.
+    /// A newer version that is downloaded and waits for a quiet moment, or was found with installing by itself off:
+    /// the menu offers it.
     @Published var waitingVersion: String?
-    @Published var automaticallyChecks = true
+    /// Checks, downloads and installs by itself.
+    @Published var automaticallyUpdates = true
 
     var check: () -> Void = {}
-    var setAutomaticallyChecks: (Bool) -> Void = { _ in }
+    var setAutomaticallyUpdates: (Bool) -> Void = { _ in }
 
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"

@@ -8,6 +8,8 @@ export interface Settings {
   /// "" follows the system; otherwise en, nl, de, fr or es.
   appLanguage: string;
   autocomplete: AutocompleteSettings;
+  /// A newer release installs by itself when the PC is left alone for two minutes; off, it waits in the tray menu.
+  installUpdates: boolean;
 }
 
 export interface AppInfo {

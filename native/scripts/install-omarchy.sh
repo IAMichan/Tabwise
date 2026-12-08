@@ -11,13 +11,24 @@ unit="$HOME/.config/systemd/user/tabwise.service"
 flags="$HOME/.config/chromium-flags.conf"
 
 restart_fcitx() {
-    local cmd
-    cmd="$(tr '\0' ' ' < "/proc/$(pgrep -xo fcitx5)/cmdline" 2>/dev/null || true)"
+    local cmd pid unit
+    pid="$(pgrep -xo fcitx5 || true)"
+    # Omarchy runs fcitx5 as a systemd user service (omarchy-fcitx5.service, Restart=always): restart that. A second
+    # fcitx5 with --replace would make the service's one exit, and systemd would start it again and replace ours.
+    unit="$(sed -n 's|^0::.*/\([^/]*\.service\)$|\1|p' "/proc/$pid/cgroup" 2>/dev/null || true)"
+    if [[ -n "$unit" ]] && systemctl --user restart "$unit" 2>/dev/null; then
+        return
+    fi
+    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
     [[ -z "$cmd" ]] && cmd="fcitx5 -d"
     [[ "$cmd" != *" -d"* ]] && cmd="$cmd -d"
     [[ "$cmd" != *"--replace"* && "$cmd" != *" -r"* ]] && cmd="$cmd --replace"
+    # Started by Hyprland, so fcitx5 gets the session's environment and outlives this script. Hyprland 0.57+ has a Lua
+    # config and `hyprctl dispatch` takes Lua there; older versions take `dispatch exec <command>`.
     if command -v hyprctl >/dev/null && hyprctl version >/dev/null 2>&1; then
-        hyprctl dispatch exec "$cmd" >/dev/null
+        if [[ "$(hyprctl eval "hl.exec_cmd([[$cmd]])" 2>&1)" != ok* ]]; then
+            hyprctl dispatch exec "$cmd" >/dev/null
+        fi
     else
         setsid $cmd >/dev/null 2>&1 &
     fi

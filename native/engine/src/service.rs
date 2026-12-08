@@ -170,7 +170,11 @@ impl Engine {
     }
 
     fn llama_server_binary(&self) -> Result<PathBuf, String> {
-        // Next to Tabwise (an installer may put it there), in the data folder, or on PATH.
+        // TABWISE_LLAMA_SERVER (another build, for tests), next to Tabwise (an installer may put it there), or in the
+        // data folder.
+        if let Ok(path) = std::env::var("TABWISE_LLAMA_SERVER") {
+            return Ok(PathBuf::from(path));
+        }
         if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("llama"))) {
             if let Some(found) = download::find_server_in(&dir) {
                 return Ok(found);
@@ -178,9 +182,6 @@ impl Engine {
         }
         if let Some(found) = download::find_server_in(&paths::llama_dir()) {
             return Ok(found);
-        }
-        if let Ok(path) = std::env::var("TABWISE_LLAMA_SERVER") {
-            return Ok(PathBuf::from(path));
         }
         log!("llama.cpp {} downloaden", download::LLAMA_BUILD);
         download::llama(&paths::llama_dir(), &self.progress("llama.cpp"))
@@ -220,7 +221,7 @@ impl Engine {
             }
         };
         self.set_status(Status::Starting);
-        let mut server = Server::start(&binary, &model, device.as_ref(), 4096)?;
+        let mut server = Server::start(&binary, &model, device.as_ref(), 2048)?;
         server.wait_ready(Duration::from_secs(180))?;
         let client = Arc::new(Client::new(&server.base_url));
         *self.inner.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
@@ -246,6 +247,12 @@ impl Engine {
     /// A suggestion for `field`, or `None` (nothing good, not ready, or a newer request came in).
     /// `continuing`: right after a suggestion was taken whole, so a less sure one is fine.
     pub fn suggest(&self, field: &Field, continuing: bool) -> Option<String> {
+        self.suggest_with(field, continuing, &mut |_| {})
+    }
+
+    /// As [`Self::suggest`], and `on_partial` hears the suggestion as it grows, whole words at a time, from the
+    /// moment the model is sure of the first word: the ghost text can show it long before the last word is written.
+    pub fn suggest_with(&self, field: &Field, continuing: bool, on_partial: &mut dyn FnMut(&str)) -> Option<String> {
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         if !self.wants(field) {
             return None;
@@ -254,13 +261,25 @@ impl Engine {
         let config = self.config();
         let (head, prefix) = prompt::heal_split(&field.before);
         let prompt = prompt::build(&config, head, &field.app, &field.title);
-        let mut options = CompletionOptions::new(config.max_words, config.eagerness);
+        // TABWISE_EAGERNESS overrides the config for one run (tuning with tabwise eval).
+        let eagerness = std::env::var("TABWISE_EAGERNESS").ok().and_then(|v| v.parse().ok()).unwrap_or(config.eagerness);
+        let mut options = CompletionOptions::new(config.max_words, eagerness);
         if continuing {
             options = options.continuing();
         }
         let started = Instant::now();
         let cancelled = || self.inner.generation.load(Ordering::SeqCst) != generation;
-        match client.complete(&prompt, prefix, options, &cancelled) {
+        let mut last_partial = String::new();
+        let mut partial = |raw: &str| {
+            // The newest word may still grow: show only the finished ones.
+            if let Some(s) = CompletionSuggestion::make(raw, &field.before, &field.after, config.max_words, true, false) {
+                if s.remaining() != last_partial && !cancelled() {
+                    last_partial = s.remaining().to_string();
+                    on_partial(&last_partial);
+                }
+            }
+        };
+        match client.complete(&prompt, prefix, options, &cancelled, &mut partial) {
             Ok(Some(result)) => {
                 let suggestion = CompletionSuggestion::make(
                     &result.text,

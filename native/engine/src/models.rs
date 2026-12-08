@@ -48,6 +48,34 @@ pub const CATALOG: &[CatalogModel] = &[
         file: "gemma-3-4b-pt.i1-Q4_K_M.gguf",
         size_mb: 2500,
     },
+    CatalogModel {
+        id: "qwen3.5-0.8b",
+        name: "Qwen3.5 0.8B Base",
+        repository: "mradermacher/Qwen3.5-0.8B-Base-i1-GGUF",
+        file: "Qwen3.5-0.8B-Base.i1-Q4_K_M.gguf",
+        size_mb: 560,
+    },
+    CatalogModel {
+        id: "qwen3.5-2b",
+        name: "Qwen3.5 2B Base",
+        repository: "mradermacher/Qwen3.5-2B-Base-i1-GGUF",
+        file: "Qwen3.5-2B-Base.i1-Q4_K_M.gguf",
+        size_mb: 1300,
+    },
+    CatalogModel {
+        id: "qwen3.5-4b",
+        name: "Qwen3.5 4B Base",
+        repository: "mradermacher/Qwen3.5-4B-Base-i1-GGUF",
+        file: "Qwen3.5-4B-Base.i1-Q4_K_M.gguf",
+        size_mb: 2700,
+    },
+    CatalogModel {
+        id: "gemma4-e2b",
+        name: "Gemma 4 E2B",
+        repository: "mradermacher/gemma-4-E2B-i1-GGUF",
+        file: "gemma-4-E2B.i1-Q4_K_M.gguf",
+        size_mb: 3400,
+    },
 ];
 
 impl CatalogModel {

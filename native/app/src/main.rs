@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use tabwise_engine::{log, Engine, Field, Status};
 
-fn bench(engine: &Engine) {
+fn wait_ready(engine: &Engine) {
     while !engine.ready() {
         if let Status::Error(e) = engine.status() {
             eprintln!("{e}");
@@ -24,6 +24,10 @@ fn bench(engine: &Engine) {
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+}
+
+fn bench(engine: &Engine) {
+    wait_ready(engine);
     println!("{}", engine.status().text());
     let cases = [
         (
@@ -69,6 +73,20 @@ fn main() {
         }
         #[cfg(windows)]
         "ghost-test" => windows::ghost_test(),
+        "eval" => {
+            #[cfg(windows)]
+            windows::attach_console();
+            let path = std::env::args().nth(2).unwrap_or_else(|| "eval/corpus.txt".into());
+            let corpus = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                eprintln!("{path}: {e}");
+                std::process::exit(1)
+            });
+            let engine = Engine::new();
+            engine.start();
+            wait_ready(&engine);
+            let report = tabwise_engine::eval::run(&engine, &corpus, std::env::var_os("TABWISE_EVAL_VERBOSE").is_some());
+            println!("{} | {}", engine.status().text(), report.summary());
+        }
         "config-path" => println!("{}", tabwise_engine::paths::config_file().display()),
         #[cfg(target_os = "linux")]
         "daemon" | "" => linux::daemon(),

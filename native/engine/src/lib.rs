@@ -8,6 +8,7 @@
 pub mod client;
 pub mod config;
 pub mod download;
+pub mod eval;
 pub mod log;
 pub mod models;
 pub mod paths;

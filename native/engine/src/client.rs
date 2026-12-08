@@ -33,6 +33,63 @@ impl ConfidenceGate {
     }
 }
 
+/// What a [`WordGate`] says about the next token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Admit,
+    /// Stop here and keep what came before.
+    Stop,
+    /// Show nothing: the model is not sure enough of the first word.
+    Reject,
+}
+
+/// Decides whether a suggestion is worth showing: first on its whole first word (how likely the model finds that word,
+/// the letters it heals included), then token by token for the rest.
+#[derive(Debug, Clone)]
+pub struct WordGate {
+    options: CompletionOptions,
+    word: f32,
+    sequence: f32,
+    first_done: bool,
+}
+
+impl WordGate {
+    pub fn new(options: CompletionOptions, start_probability: f32) -> Self {
+        Self { options, word: start_probability, sequence: 1.0, first_done: false }
+    }
+
+    /// `text`: the suggestion so far (with the healed letters); `token` comes next with probability `p`.
+    pub fn step(&mut self, text: &str, token: &str, p: f32) -> Step {
+        if !self.first_done {
+            let has_word = text.chars().any(char::is_alphanumeric);
+            if !(has_word && !continues_word(token)) {
+                self.word *= p;
+                return Step::Admit;
+            }
+            self.first_done = true;
+            if self.word < self.options.min_first_probability {
+                return Step::Reject;
+            }
+            self.sequence = self.word;
+        }
+        if p < self.options.min_probability || self.sequence * p < self.options.min_sequence_probability {
+            return Step::Stop;
+        }
+        self.sequence *= p;
+        Step::Admit
+    }
+
+    /// Whether the first word is complete and sure enough to show.
+    pub fn first_word_done(&self) -> bool {
+        self.first_done
+    }
+
+    /// At the end: whether the first word (maybe the only one) was sure enough.
+    pub fn finish(&self) -> bool {
+        self.first_done || self.word >= self.options.min_first_probability
+    }
+}
+
 pub fn continues_word(token: &str) -> bool {
     token.chars().next().is_some_and(|c| c.is_alphanumeric() || "'’".contains(c))
 }
@@ -117,8 +174,8 @@ impl Client {
         Ok(!cancelled())
     }
 
-    /// The 40 most likely next tokens after `prompt`, most likely first.
-    fn top_tokens(&self, prompt: &str) -> Result<Vec<String>, String> {
+    /// The 40 most likely next tokens after `prompt` with their probabilities, most likely first.
+    fn top_tokens(&self, prompt: &str) -> Result<Vec<(String, f32)>, String> {
         let body = serde_json::json!({
             "prompt": prompt, "n_predict": 1, "temperature": 0.0, "top_k": 1,
             "cache_prompt": true, "n_probs": 40, "id_slot": 0,
@@ -132,25 +189,44 @@ impl Client {
             .map_err(|e| format!("llama-server: {e}"))?;
         let entry = &value["completion_probabilities"][0];
         let list = entry.get("top_logprobs").or_else(|| entry.get("probs")).and_then(Value::as_array).cloned().unwrap_or_default();
-        Ok(list.iter().filter_map(|t| t.get("token").or_else(|| t.get("tok_str")).and_then(Value::as_str).map(str::to_string)).collect())
+        Ok(list
+            .iter()
+            .filter_map(|t| {
+                let token = t.get("token").or_else(|| t.get("tok_str")).and_then(Value::as_str)?;
+                let p = t
+                    .get("logprob")
+                    .and_then(Value::as_f64)
+                    .map(|l| (l as f32).exp())
+                    .or_else(|| t.get("prob").and_then(Value::as_f64).map(|p| p as f32))
+                    .unwrap_or(0.0);
+                Some((token.to_string(), p))
+            })
+            .collect())
     }
 
     /// The first tokens of the answer, which together start with `prefix`: picked from the model's most likely tokens
-    /// (no grammar, so no slowdown). `Ok(None)` when none fits; `Err` stays an error.
-    fn heal(&self, prompt: &str, prefix: &str, cancelled: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+    /// (no grammar, so no slowdown), with how likely they are given the letters already typed. `Ok(None)` when none
+    /// fits; `Err` stays an error.
+    fn heal(&self, prompt: &str, prefix: &str, cancelled: &dyn Fn() -> bool) -> Result<Option<(String, f32)>, String> {
         let mut head = String::new();
+        let mut probability = 1.0f32;
         for _ in 0..4 {
             if cancelled() {
-                return Ok(Some(String::new()));
+                return Ok(Some((String::new(), 0.0)));
             }
             let need = &prefix[head.len()..];
             let tops = self.top_tokens(&format!("{prompt}{head}"))?;
-            let Some(token) = tops.into_iter().find(|t| !t.is_empty() && (t.starts_with(need) || need.starts_with(t.as_str()))) else {
+            let fitting: Vec<&(String, f32)> =
+                tops.iter().filter(|(t, _)| !t.is_empty() && (t.starts_with(need) || need.starts_with(t.as_str()))).collect();
+            let Some((token, p)) = fitting.first() else {
                 return Ok(None);
             };
-            head.push_str(&token);
+            // Among the tokens that fit what was typed, how likely this one is.
+            let total: f32 = fitting.iter().map(|(_, p)| *p).sum();
+            probability *= if total > 0.0 { p / total } else { 0.5 };
+            head.push_str(token);
             if head.len() >= prefix.len() {
-                return Ok(Some(head));
+                return Ok(Some((head, probability)));
             }
         }
         Ok(None)
@@ -167,14 +243,17 @@ impl Client {
         prefix: &str,
         options: CompletionOptions,
         cancelled: &dyn Fn() -> bool,
+        on_partial: &mut dyn FnMut(&str),
     ) -> Result<Option<CompletionResult>, String> {
         let mut head = String::new();
+        let mut start_probability = 1.0f32;
         if !prefix.is_empty() {
-            if let Some(found) = self.heal(prompt, prefix, cancelled)? {
+            if let Some((found, p)) = self.heal(prompt, prefix, cancelled)? {
                 if cancelled() {
                     return Ok(None);
                 }
                 head = found;
+                start_probability = p;
                 if let Some(i) = head.find(['\n', '\r']) {
                     head.truncate(i);
                     let text = head.get(prefix.len()..).unwrap_or("").to_string();
@@ -183,6 +262,8 @@ impl Client {
             }
         }
         if !prefix.is_empty() && head.is_empty() {
+            // None of the likely tokens fits the typed letters: an unusual word, so the model is not sure of it.
+            start_probability = 0.3;
             let literal = prefix.replace('\\', "\\\\").replace('"', "\\\"");
             let grammar = format!("root ::= \"{literal}\" [^\\n\\r]*");
             let mut ended = false;
@@ -205,12 +286,18 @@ impl Client {
             }
         }
         let full_prompt = format!("{prompt}{head}");
-        let mut gate = ConfidenceGate::new(options);
+        let mut gate = WordGate::new(options, start_probability);
         let mut result = CompletionResult { text: head.clone(), ..Default::default() };
         let mut tokens = 0usize;
+        let mut rejected = false;
         let ok = self.stream(&full_prompt, None, options.max_tokens, cancelled, &mut |content, probability| {
-            if let Some(p) = probability {
-                if !gate.admit(p) {
+            match gate.step(&result.text, content, probability.unwrap_or(1.0)) {
+                Step::Admit => {}
+                Step::Reject => {
+                    rejected = true;
+                    return false;
+                }
+                Step::Stop => {
                     // Unsure here: a half word is never shown.
                     result.unfinished = continues_word(content) && !result.text.ends_with(char::is_whitespace);
                     return false;
@@ -221,6 +308,9 @@ impl Client {
             }
             result.text.push_str(content);
             tokens += 1;
+            if gate.first_word_done() {
+                on_partial(result.text.get(prefix.len()..).unwrap_or(""));
+            }
             // Enough whole words (the newest token started the next one): stop instead of waiting for the limit.
             if finished_words(result.text.get(prefix.len()..).unwrap_or("")) >= options.max_words {
                 return false;
@@ -233,6 +323,9 @@ impl Client {
         })?;
         if !ok {
             return Ok(None);
+        }
+        if rejected || !gate.finish() {
+            return Ok(Some(CompletionResult::default()));
         }
         result.text = result.text.get(prefix.len()..).unwrap_or("").to_string();
         Ok(Some(result))
@@ -249,6 +342,20 @@ mod tests {
         assert!((token_probability(&new).unwrap() - 0.9).abs() < 0.01);
         let old = serde_json::json!({"content":"x","completion_probabilities":[{"content":"x","probs":[{"tok_str":"y","prob":0.1},{"tok_str":"x","prob":0.8}]}]});
         assert_eq!(token_probability(&old), Some(0.8));
+    }
+
+    #[test]
+    fn word_gate_judges_the_whole_first_word() {
+        let options = CompletionOptions::new(6, 0.5);
+        // " volg" healed to " volgende" with 0.9, then " week": the word is sure, the rest goes on.
+        let mut gate = WordGate::new(options, 0.9);
+        assert_eq!(gate.step(" volgende", " week", 0.8), Step::Admit);
+        assert!(gate.finish());
+        // A word made of two unsure tokens is not shown.
+        let mut gate = WordGate::new(options, 1.0);
+        assert_eq!(gate.step("", " ver", 0.4), Step::Admit);
+        assert_eq!(gate.step(" ver", "gade", 0.3), Step::Admit);
+        assert_eq!(gate.step(" vergade", " de", 0.9), Step::Reject);
     }
 
     #[test]

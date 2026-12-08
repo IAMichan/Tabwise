@@ -37,6 +37,12 @@ pub enum Event {
         read: Box<field::Read>,
         text: Option<String>,
     },
+    /// The answer so far, while the model is still writing (whole words only).
+    Partial {
+        generation: u64,
+        read: Box<field::Read>,
+        text: String,
+    },
     /// Settings changed from the tray.
     Settings,
 }

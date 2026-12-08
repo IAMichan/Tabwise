@@ -109,6 +109,8 @@ impl Server {
             // Reuse the cache also when the start of the prompt moved a little (the text scrolled out at the top).
             .args(["--cache-reuse", "64"])
             .args(["-b", "512", "-ub", "512"])
+            // Flash attention: about 15% faster per suggestion (measured with tabwise eval).
+            .args(["-fa", "on"])
             .arg("--no-webui");
         match device {
             Some(d) => {
@@ -117,6 +119,10 @@ impl Server {
             None => {
                 command.args(["--device", "none", "-ngl", "0"]);
             }
+        }
+        // Extra llama-server arguments for experiments (TABWISE_LLAMA_ARGS="-fa on -md draft.gguf").
+        if let Ok(extra) = std::env::var("TABWISE_LLAMA_ARGS") {
+            command.args(extra.split_whitespace());
         }
         if let Some(dir) = server.parent() {
             command.current_dir(dir);

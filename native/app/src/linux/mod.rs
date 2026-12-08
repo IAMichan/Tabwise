@@ -48,7 +48,15 @@ fn serve(engine: Engine, stream: UnixStream) {
             if request.id == u64::MAX {
                 return;
             }
-            let text = engine.suggest(&request.field, request.continuing).unwrap_or_default();
+            // Whole words go out as soon as the model has them; the addon shows them while the rest is written.
+            let text = engine
+                .suggest_with(&request.field, request.continuing, &mut |partial| {
+                    if slot.request.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                        let line = format!("{}\n", json!({"id": request.id, "text": partial, "partial": true}));
+                        let _ = writer.lock().unwrap_or_else(|e| e.into_inner()).write_all(line.as_bytes());
+                    }
+                })
+                .unwrap_or_default();
             // A newer request already waits: this answer is stale.
             if slot.request.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                 continue;

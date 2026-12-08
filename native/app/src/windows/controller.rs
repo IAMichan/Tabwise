@@ -44,7 +44,10 @@ fn worker(engine: Engine, jobs: Receiver<Job>, results: Sender<Event>) {
         while let Ok(newer) = jobs.try_recv() {
             job = newer;
         }
-        let text = engine.suggest(&job.read.field, job.continuing);
+        let text = engine.suggest_with(&job.read.field, job.continuing, &mut |partial| {
+            let _ =
+                results.send(Event::Partial { generation: job.generation, read: Box::new(job.read.clone()), text: partial.to_string() });
+        });
         let _ = results.send(Event::Result { generation: job.generation, read: Box::new(job.read), text });
     }
 }
@@ -166,6 +169,12 @@ impl Controller {
                 }
                 Ok(Event::AcceptWord) => self.accept(false),
                 Ok(Event::AcceptAll) => self.accept(true),
+                Ok(Event::Partial { generation, read, text }) => {
+                    // Shown as it grows, unless a key or a newer read is waiting (the final answer handles those).
+                    if generation == self.generation && self.due.is_none() && self.pending.is_none() {
+                        self.offer(Shown { suggestion: CompletionSuggestion::new(text), before: read.field.before.clone(), read: *read });
+                    }
+                }
                 Ok(Event::Result { generation, read, text }) => {
                     if generation != self.generation {
                         continue;
@@ -203,11 +212,7 @@ impl Controller {
                     if let Some(newer) = at {
                         shown.read = newer;
                     }
-                    if let Some(g) = ghost(&shown, &shown.read) {
-                        overlay::show(Some(g));
-                        hook::arm(true);
-                        self.shown = Some(shown);
-                    }
+                    self.offer(shown);
                 }
                 Ok(Event::Settings) => {
                     let config = self.engine.config();
@@ -287,6 +292,27 @@ impl Controller {
         self.request_if_wanted(read);
     }
 
+    /// Shows a (partial or final) suggestion. When part of the one on screen was taken or typed meanwhile, the new
+    /// one is fitted to where the cursor is now; one that no longer fits leaves the screen as it is.
+    fn offer(&mut self, mut next: Shown) {
+        if let Some(current) = self.shown.as_ref() {
+            let (current_before, current_read) = (current.before.clone(), current.read.clone());
+            if current_before != next.before {
+                match fit(&mut next, &current_before) {
+                    Fit::Same | Fit::TypedAlong => next.read = current_read,
+                    _ => return,
+                }
+            } else {
+                next.read = current_read;
+            }
+        }
+        if let Some(g) = ghost(&next, &next.read) {
+            overlay::show(Some(g));
+            hook::arm(true);
+            self.shown = Some(next);
+        }
+    }
+
     fn request_if_wanted(&mut self, read: Read) {
         if self.engine.wants(&read.field) && read.caret.is_some() {
             self.request(read);
@@ -327,7 +353,8 @@ impl Controller {
                 }
             }
         }
-        let options = AcceptOptions { trailing_space: false, attached_punctuation: true };
+        // A word first, the punctuation stuck to it with the next press: a wrong period is not typed with the word.
+        let options = AcceptOptions { trailing_space: false, attached_punctuation: false };
         let chunk = if all { shown.suggestion.accept_all() } else { shown.suggestion.accept_next_chunk(options) };
         if chunk.is_empty() {
             self.pass_key_on(all);

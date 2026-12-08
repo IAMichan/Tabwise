@@ -1,0 +1,55 @@
+# RE: Offerte website - Outlook
+Ha Pieter,
+
+Bedankt voor je snelle reactie op de offerte. Ik heb de punten met het team besproken en we kunnen de planning voor de volgende week rond krijgen. De eerste versie van de website staat dan op de testomgeving, zodat jullie er rustig naar kunnen kijken.
+
+Wil je laten weten of donderdagmiddag schikt voor een korte afstemming? Dan lopen we samen de laatste wijzigingen door.
+
+Ik hoor het graag!
+---
+# Vergadering verplaatsen - Outlook
+Ha Lisa,
+
+Helaas lukt het mij morgen niet om bij de vergadering aanwezig te zijn. Zou het mogelijk zijn om de afspraak te verplaatsen naar volgende week dinsdag? Ik heb die dag de hele ochtend nog ruimte in mijn agenda.
+
+Excuses voor het ongemak en alvast bedankt voor je begrip.
+---
+# Factuur - Outlook
+Beste meneer Jansen,
+
+In de bijlage vindt u de factuur voor de werkzaamheden van de afgelopen maand. Wij verzoeken u vriendelijk het bedrag binnen dertig dagen over te maken op het rekeningnummer dat op de factuur staat vermeld.
+
+Mocht u vragen hebben over de factuur, dan kunt u altijd contact met ons opnemen.
+
+Met vriendelijke groet,
+---
+# WhatsApp
+Hoi! Zullen we morgen om half acht afspreken bij het station? Dan kunnen we daarna samen naar het restaurant lopen. Laat maar even weten of dat lukt, anders kunnen we ook later in de week.
+---
+# WhatsApp
+Ik ben er over tien minuten, sta nog even in de file. Bestel jij alvast een koffie voor mij?
+---
+# Slack - Infaris
+Goedemorgen allemaal, de nieuwe versie staat sinds vanochtend live op productie. Kunnen jullie vandaag even testen of alles goed werkt? Als je iets vreemds ziet, meld het dan in dit kanaal zodat we het snel kunnen oplossen.
+---
+# T3 Code
+kun je de windows versie nog sneller maken en zorgen dat de suggesties beter worden, want nu zijn ze soms nog een beetje raar en in t3 code werkt het niet goed
+---
+# T3 Code
+maak een nieuwe pagina in het dashboard waar je alle facturen van de afgelopen maand kunt zien, met een filter op klant en status, en zorg dat het ook goed werkt op mobiel
+---
+# Claude
+schrijf een korte mail aan de klant dat de storing van vanochtend is opgelost en dat we de oorzaak nog verder onderzoeken
+---
+# Re: Project update - Gmail
+Hi Tom,
+
+Thanks for the update. I had a look at the proposal and I think we should move forward with the second option, since it gives us more flexibility later on. Could you send me the updated timeline by the end of the week?
+
+Best regards,
+---
+# Meeting notes - Word
+The team agreed to postpone the release until the remaining issues have been resolved. We will schedule a follow-up meeting next week to review the progress and decide on a new date.
+---
+# Notities - Kladblok
+Vandaag gesproken met de leverancier over de nieuwe servers. Ze kunnen de hardware begin volgende maand leveren, maar de installatie duurt waarschijnlijk twee weken. We moeten nog beslissen of we de oude servers tijdelijk blijven gebruiken.

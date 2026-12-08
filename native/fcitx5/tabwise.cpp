@@ -160,12 +160,17 @@ bool jsonNumber(const std::string &line, const std::string &key, uint64_t &out) 
     return true;
 }
 
-// Splits "whitespace* word" pieces, as Tabwise's suggestion chunks.
+// The next "whitespace* word" piece without the punctuation stuck to it ("there," gives "there", then ","), as the
+// Windows app takes it: a wrong period is not typed along with the word. Punctuation on its own is one piece.
 size_t nextChunkLength(const std::string &s) {
     size_t i = 0;
     while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-    while (i < s.size() && s[i] != ' ' && s[i] != '\t') ++i;
-    return i;
+    size_t end = i;
+    while (end < s.size() && s[end] != ' ' && s[end] != '\t') ++end;
+    auto isMark = [](char c) { return c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':'; };
+    size_t wordEnd = end;
+    while (wordEnd > i && isMark(s[wordEnd - 1])) --wordEnd;
+    return wordEnd > i ? wordEnd : end;
 }
 
 std::string readDisplayMode() {

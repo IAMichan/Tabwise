@@ -91,6 +91,37 @@ fn random_key() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Threads for llama-server on the CPU: every physical core, at most 8. llama.cpp on its own takes only the
+/// performance cores of a hybrid Intel CPU, two on a Core Ultra 5 225U (2 P + 8 E + 2 LP-E cores), where `tabwise
+/// eval` measured the first word at 184-229 ms with 2 threads, 153 with 4, 141 with 6, 129 with 8 and 177 with 10
+/// (the slow low-power cores hold the others up). Hyperthreads do not help either.
+pub fn cpu_threads() -> usize {
+    physical_cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(4)).clamp(1, 8)
+}
+
+#[cfg(target_os = "linux")]
+fn physical_cores() -> Option<usize> {
+    let mut cores = std::collections::HashSet::new();
+    for entry in std::fs::read_dir("/sys/devices/system/cpu").ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.strip_prefix("cpu").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+            continue;
+        }
+        let topology = entry.path().join("topology");
+        if let Ok(siblings) = std::fs::read_to_string(topology.join("core_cpus_list"))
+            .or_else(|_| std::fs::read_to_string(topology.join("thread_siblings_list")))
+        {
+            cores.insert(siblings.trim().to_string());
+        }
+    }
+    (!cores.is_empty()).then_some(cores.len())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn physical_cores() -> Option<usize> {
+    None
+}
+
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(8931)
 }
@@ -138,7 +169,7 @@ impl Server {
                 command.args(["--device", &d.id, "-ngl", "999"]);
             }
             None => {
-                command.args(["--device", "none", "-ngl", "0"]);
+                command.args(["--device", "none", "-ngl", "0", "-t", &cpu_threads().to_string()]);
             }
         }
         // Extra llama-server arguments for experiments (TABWISE_LLAMA_ARGS="-fa on -md draft.gguf").
@@ -302,5 +333,10 @@ mod tests {
         let devices = parse_devices("  Vulkan0: Intel(R) Graphics (ARL) (7800 MiB, 7000 MiB free)");
         assert_eq!(pick_device("auto", &devices), None);
         assert_eq!(pick_device("Vulkan0", &devices).unwrap().id, "Vulkan0");
+    }
+
+    #[test]
+    fn cpu_threads_stay_in_range() {
+        assert!((1..=8).contains(&cpu_threads()));
     }
 }

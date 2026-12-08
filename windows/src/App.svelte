@@ -46,7 +46,7 @@
         <div class="group-rows">
           {#each PARTS as p (p)}
             <button class="navrow" class:on={part === p} aria-current={part === p ? "page" : undefined} onclick={() => (part = p)}>
-              <span class="mark"><Ico name={ICONS[p]} size={15} /></span>
+              <span class="mark tile small"><Ico name={ICONS[p]} size={12} /></span>
               <span class="label"><span>{title(p)}</span></span>
             </button>
           {/each}
@@ -63,9 +63,12 @@
     <div class="main-col">
       <div class="pane">
         <div class="page">
-          <header class="intro">
-            <h2>{title(part)}</h2>
-            <p class="lead">{lead(part)}</p>
+          <header class="intro page-head">
+            <span class="tile" aria-hidden="true"><Ico name={ICONS[part]} size={20} /></span>
+            <div class="page-title">
+              <h2>{title(part)}</h2>
+              <p class="lead">{lead(part)}</p>
+            </div>
           </header>
           {#key part}<Autocomplete {part} />{/key}
           {#if part === "general" && appState.info}

@@ -6,6 +6,7 @@ mod commands;
 mod platform;
 mod state;
 mod tray;
+mod updates;
 
 use tauri::{Manager, WindowEvent};
 
@@ -13,6 +14,7 @@ pub fn run() {
     let _ = env_logger_init();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_settings(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state::AppState::load())
         .invoke_handler(tauri::generate_handler![
             commands::settings_get,
@@ -32,6 +34,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             autocomplete::setup(&handle, platform::text_input());
+            updates::setup(&handle);
             tray::setup(&handle)?;
             if handle.state::<state::AppState>().first_launch {
                 tray::show_settings(&handle);

@@ -27,6 +27,10 @@ packages:
   SwiftTransformers:
     url: https://github.com/huggingface/swift-transformers
     from: 1.3.0
+  Sparkle:
+    # Updates for downloaded releases (MIT): checks the appcast on GitHub Releases, verifies and installs.
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
   LlamaSwift:
     # llama.cpp as a ready-built xcframework (MIT): runs the GGUF model autocomplete writes with.
     url: https://github.com/mattt/llama.swift
@@ -38,6 +42,8 @@ targets:
     sources:
       - path: Sources
     dependencies:
+      - package: Sparkle
+        product: Sparkle
       - package: LlamaSwift
         product: LlamaSwift
       - package: MLXSwiftLM
@@ -61,6 +67,11 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
         LSMinimumSystemVersion: "15.0"
+        # Sparkle (AppUpdater): the key the updates are signed with. SUFeedURL is only added by the release workflow,
+        # so a build from source never replaces itself with a release.
+        SUPublicEDKey: "LZuCm8sPWB9xMVvUxtEuT7Jd+tVqyJHk+NXGSKHhmA0="
+        SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 86400
     entitlements:
       path: Sources/App/Tabwise.entitlements
       properties:
@@ -76,6 +87,7 @@ targets:
         PRODUCT_NAME: Tabwise
         PRODUCT_MODULE_NAME: Tabwise
         PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.tabwise
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Hardened runtime: other programs cannot inject code and inherit its Accessibility and screen access.
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic

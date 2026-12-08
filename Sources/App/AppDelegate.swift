@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         EnergyMonitor.shared.start()
+        AppUpdater.shared.start()
         makeStatusItem()
         watchCount()
         AutocompleteController.shared.refresh()
@@ -65,6 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = NSMenuItem(title: tr("app.menu.settings"), action: #selector(openSettingsFromMenu), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+        let updates = UpdateState.shared
+        if updates.isAvailable {
+            let title = updates.waitingVersion.map { tr("app.menu.updateWaiting", $0) } ?? tr("app.menu.checkUpdates")
+            let check = NSMenuItem(title: title, action: #selector(checkForUpdates), keyEquivalent: "")
+            check.target = self
+            menu.addItem(check)
+        }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: tr("app.menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
@@ -93,6 +101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func togglePause() { AutocompleteController.shared.togglePauseEverywhere() }
 
     @objc private func openSettingsFromMenu() { openSettings() }
+
+    @objc private func checkForUpdates() { AppUpdater.shared.checkForUpdates() }
 
     private func openSettings() {
         SettingsWindow.open()

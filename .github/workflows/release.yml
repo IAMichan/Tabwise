@@ -16,6 +16,10 @@
 # Without either the run fails: an ad-hoc signature changes with every build, and macOS would ask for every permission
 # again after each update.
 #
+# Updates: the Mac app updates itself with Sparkle from the appcast.xml every release carries, signed with the secret
+# SPARKLE_PRIVATE_KEY; the Windows app with Tauri's updater from latest.json, signed with TAURI_SIGNING_PRIVATE_KEY
+# (+ _PASSWORD). scripts/make-update-keys.sh makes both.
+#
 # The Windows installer is not code-signed yet: SmartScreen warns on the first launch ("More info" › "Run anyway").
 name: Release
 run-name: Tabwise ${{ inputs.version || github.ref_name }}
@@ -149,13 +153,19 @@ jobs:
         run: |
           APP="$DERIVED_DATA/Build/Products/Release/Tabwise.app"
           test -d "$APP"
+          # Where Sparkle looks for updates (AppUpdater). Only release builds get it: a build from source never replaces
+          # itself with a release.
+          /usr/libexec/PlistBuddy -c "Add :SUFeedURL string https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" \
+            "$APP/Contents/Info.plist"
           SIGN=(--force --sign "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN")
           # Notarization needs the hardened runtime and a secure timestamp. A self-signed certificate has no team, so
           # the runtime's library validation would refuse the app's own frameworks: that build goes without it.
           if [ "$SIGN_KIND" = developer-id ]; then SIGN+=(--options runtime --timestamp); else SIGN+=(--timestamp=none); fi
-          # Nested code first, the app with its entitlements last.
-          find "$APP/Contents" -depth \( -name '*.framework' -o -name '*.dylib' -o -name '*.xpc' -o -name '*.appex' \) -print |
-            while IFS= read -r ITEM; do codesign "${SIGN[@]}" "$ITEM"; done
+          # Nested code first (deepest first: Sparkle's XPC services, Updater.app and Autoupdate before Sparkle.framework),
+          # the app with its entitlements last.
+          find "$APP/Contents" -depth -not -type l \( -name '*.framework' -o -name '*.dylib' -o -name '*.xpc' -o -name '*.appex' \
+            -o -name '*.app' -o \( -name Autoupdate -type f \) \) -print |
+            while IFS= read -r ITEM; do codesign "${SIGN[@]}" --preserve-metadata=entitlements "$ITEM"; done
           codesign "${SIGN[@]}" --entitlements Sources/App/Tabwise.entitlements "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
           test -f "$(find "$APP" -name default.metallib -print -quit)"
@@ -196,10 +206,11 @@ jobs:
           xcrun stapler staple "Tabwise-$VERSION-macOS.dmg"
           xcrun stapler staple Tabwise.app
 
-      - name: Zip
+      - name: Zip and appcast
         working-directory: ${{ runner.temp }}/dist
         env:
           SOURCE: ${{ github.workspace }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
           mkdir zip
           mv Tabwise.app zip/
@@ -207,6 +218,40 @@ jobs:
           cp "$SOURCE/THIRD-PARTY-NOTICES.md" zip/
           (cd zip && ditto -c -k --sequesterRsrc . "../Tabwise-$VERSION-macOS.zip")
           rm -rf zip
+          # The appcast Sparkle reads: this version, its build number (the run number, so it always grows) and the
+          # .zip's EdDSA signature, made with Sparkle's own sign_update of the version in project.yml.
+          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
+            echo "::error::SPARKLE_PRIVATE_KEY is not set: downloaded builds could not update. See scripts/make-update-keys.sh."
+            exit 1
+          fi
+          SPARKLE="$(sed -n '/^  Sparkle:/,/exactVersion/s/ *exactVersion: *//p' "$SOURCE/project.yml")"
+          curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE/Sparkle-$SPARKLE.tar.xz" -o "$RUNNER_TEMP/sparkle.tar.xz"
+          mkdir "$RUNNER_TEMP/sparkle"
+          tar -xJf "$RUNNER_TEMP/sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle"
+          printf '%s' "$SPARKLE_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle.key"
+          SIGNATURE="$("$RUNNER_TEMP/sparkle/bin/sign_update" --ed-key-file "$RUNNER_TEMP/sparkle.key" "Tabwise-$VERSION-macOS.zip")"
+          rm -f "$RUNNER_TEMP/sparkle.key"
+          test -n "$SIGNATURE"
+          cat > appcast.xml <<XML
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>Tabwise</title>
+              <item>
+                <title>Tabwise $VERSION</title>
+                <pubDate>$(date -R)</pubDate>
+                <sparkle:version>$GITHUB_RUN_NUMBER</sparkle:version>
+                <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+                <sparkle:fullReleaseNotesLink>https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION</sparkle:fullReleaseNotesLink>
+                <description><![CDATA[<p>Tabwise $VERSION is available. See the release on GitHub for what changed.</p>]]></description>
+                <enclosure url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Tabwise-$VERSION-macOS.zip"
+                  type="application/octet-stream" $SIGNATURE />
+              </item>
+            </channel>
+          </rss>
+          XML
+          xmllint --noout appcast.xml
           ls -l
 
       - uses: actions/upload-artifact@v4
@@ -248,8 +293,19 @@ jobs:
         run: npm ci
 
       # Builds the frontend (beforeBuildCommand) and the NSIS installer, with the release's version.
+      # Builds the frontend (beforeBuildCommand) and the NSIS installer, with the release's version, and signs the
+      # installer for the updater (src-tauri/src/updates.rs, which only checks in a build with TABWISE_RELEASE).
       - name: Build the installer
-        run: npx tauri build --config "{\"version\":\"$VERSION\"}"
+        env:
+          TABWISE_RELEASE: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: installed builds could not update. See scripts/make-update-keys.sh."
+            exit 1
+          fi
+          npx tauri build --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":true}}"
 
       - name: Collect
         run: |
@@ -257,6 +313,19 @@ jobs:
           SETUP="$(ls target/release/bundle/nsis/*-setup.exe | head -n 1)"
           test -f "$SETUP"
           cp "$SETUP" "$RUNNER_TEMP/dist/Tabwise-$VERSION-Windows-setup.exe"
+          # What the updater reads: the version, the installer and its signature.
+          node -e '
+            const fs = require("fs");
+            const [version, sig, url, out] = process.argv.slice(1);
+            fs.writeFileSync(out, JSON.stringify({
+              version,
+              notes: `See ${url.replace(/\/download\/.*/, "")}/tag/v${version}`,
+              pub_date: new Date().toISOString(),
+              platforms: { "windows-x86_64": { signature: fs.readFileSync(sig, "utf8").trim(), url } },
+            }, null, 2));
+          ' "$VERSION" "$SETUP.sig" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Tabwise-$VERSION-Windows-setup.exe" \
+            "$RUNNER_TEMP/dist/latest.json"
           ls -l "$RUNNER_TEMP/dist"
 
       - uses: actions/upload-artifact@v4
@@ -297,9 +366,11 @@ jobs:
           - **Mac:** unless the build is notarized, macOS says it cannot check Tabwise. Open **System Settings › Privacy & Security** and click **Open Anyway** next to Tabwise (or run \`xattr -dr com.apple.quarantine /Applications/Tabwise.app\`). Then allow Accessibility and Input Monitoring when Tabwise asks. Every release is signed the same way, so updates keep these permissions.
           - **Windows:** the installer is not code-signed yet. When SmartScreen warns, click **More info › Run anyway**.
 
+          Tabwise updates itself from here on: the Mac app with **Check for Updates…** in its menu (and once a day by itself), Windows with **Update to …** in the tray menu.
+
           Checksums are in \`SHA256SUMS.txt\`.
           NOTES
           FLAGS=()
           if [ "$PRERELEASE" = true ]; then FLAGS+=(--prerelease); fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Tabwise $VERSION" \
-            --notes-file notes.md "${FLAGS[@]}" Tabwise-* SHA256SUMS.txt
+            --notes-file notes.md "${FLAGS[@]}" Tabwise-* SHA256SUMS.txt appcast.xml latest.json

@@ -74,6 +74,7 @@ struct AutocompleteSettingsSection: View {
                     }
                 }
             }
+            if page == .general { UpdatesSection() }
         }
     }
 

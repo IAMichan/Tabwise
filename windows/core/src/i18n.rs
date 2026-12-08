@@ -86,6 +86,8 @@ pub const CATALOG: &[Row] = &[
     ("Tabwise · {n} words today", "Tabwise · {n} Wörter heute", "Tabwise · {n} mots aujourd'hui", "Tabwise · {n} palabras hoy"),
     ("Tabwise · paused", "Tabwise · pausiert", "Tabwise · en pause", "Tabwise · en pausa"),
     ("Tabwise · off", "Tabwise · aus", "Tabwise · désactivé", "Tabwise · desactivado"),
+    ("Update to {version}", "Auf {version} aktualisieren", "Mettre à jour vers {version}", "Actualizar a {version}"),
+    ("Updating…", "Wird aktualisiert …", "Mise à jour…", "Actualizando…"),
 ];
 
 /// The text for `code` from its Dutch and English source; German, French and Spanish from the catalog, else English.

@@ -8,6 +8,7 @@ own license, which the linked repository holds in full.
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) (the ggml authors), through [llama.swift](https://github.com/mattt/llama.swift) (Mattt) | Running GGUF models | MIT |
 | [EventSource](https://github.com/mattt/EventSource) (Mattt) | Streamed answers | MIT |
 | [MLX Swift](https://github.com/ml-explore/mlx-swift) and [MLX Swift LM](https://github.com/ml-explore/mlx-swift-lm) (ml-explore) | Running MLX models, training the personal adapter | MIT |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) (the Sparkle Project) | Updates | MIT |
 | [yyjson](https://github.com/ibireme/yyjson) (YaoYuan) | JSON parsing | MIT |
 | [swift-huggingface](https://github.com/huggingface/swift-huggingface) and [swift-transformers](https://github.com/huggingface/swift-transformers) (Hugging Face) | Downloading models, tokenizers | Apache-2.0 |
 | [swift-jinja](https://github.com/huggingface/swift-jinja) (Hugging Face) | Chat templates | Apache-2.0 |
@@ -18,7 +19,7 @@ own license, which the linked repository holds in full.
 [swift-argument-parser](https://github.com/apple/swift-argument-parser) (Apache-2.0) are only used while building.
 
 The Windows app uses Rust crates and npm packages listed in `windows/Cargo.lock` and `windows/package-lock.json`, each
-under its own license (mostly MIT or Apache-2.0), and Tauri (MIT or Apache-2.0).
+under its own license (mostly MIT or Apache-2.0), and Tauri with its updater plugin (MIT or Apache-2.0).
 
 ## NOTICE files
 

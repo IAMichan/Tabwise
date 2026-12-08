@@ -1,4 +1,4 @@
-//! The tray icon: turn autocomplete on or off, pause it, open Settings or quit. Its tooltip shows the words completed
+//! The tray icon: turn autocomplete on or off, pause it, install an update, open Settings or quit. Its tooltip shows the words completed
 //! today when that is on (Settings › General).
 
 use autocomplete_core::i18n::{tr, trf};
@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::autocomplete::Autocomplete;
 use crate::state::AppState;
+use crate::updates::{self, Updates};
 
 const TRAY: &str = "tray";
 
@@ -32,7 +33,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let toggle =
         if enabled { tr("Aanvullen uitzetten", "Turn Off Autocomplete") } else { tr("Aanvullen aanzetten", "Turn On Autocomplete") };
     let pause = if paused { tr("Hervat", "Resume") } else { tr("Pauzeer een uur", "Pause for an Hour") };
-    Menu::with_items(
+    let menu = Menu::with_items(
         app,
         &[
             &MenuItem::with_id(app, "toggle", toggle, true, None::<&str>)?,
@@ -41,7 +42,15 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &MenuItem::with_id(app, "settings", tr("Instellingen…", "Settings…"), true, None::<&str>)?,
             &MenuItem::with_id(app, "quit", tr("Tabwise afsluiten", "Quit Tabwise"), true, None::<&str>)?,
         ],
-    )
+    )?;
+    // A newer release goes at the top, until it is installed.
+    if updates::installing(app) {
+        menu.prepend(&MenuItem::with_id(app, "update", tr("Bijwerken…", "Updating…"), false, None::<&str>)?)?;
+    } else if let Some(version) = app.try_state::<Updates>().and_then(|u| u.waiting_version()) {
+        let title = trf("Bijwerken naar {version}", "Update to {version}", &[("version", &version)]);
+        menu.prepend(&MenuItem::with_id(app, "update", title, true, None::<&str>)?)?;
+    }
+    Ok(menu)
 }
 
 /// Shows the Settings window and brings it forward.
@@ -74,6 +83,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
             refresh(app);
         }
+        "update" => updates::install(app),
         "settings" => show_settings(app),
         "quit" => app.exit(0),
         _ => {}

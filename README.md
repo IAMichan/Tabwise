@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="128" height="128" alt="Tabwise"></p>
+
 # Tabwise
 
 [![macOS](https://github.com/IAMichan/Tabwise/actions/workflows/macos.yml/badge.svg)](https://github.com/IAMichan/Tabwise/actions/workflows/macos.yml)
@@ -41,6 +43,9 @@ and is built and tested on Windows in CI. See [windows/README.md](windows/README
 
 Ready builds are on the [Releases](https://github.com/IAMichan/Tabwise/releases) page: a `.dmg` (and `.zip`) for Macs
 with Apple silicon and a Windows installer. No Xcode needed. The release notes say how to open a build the first time.
+Once installed, Tabwise updates itself: on the Mac through **Check for Updates…** in the menu bar menu (and a check
+once a day, with [Sparkle](https://sparkle-project.org)), on Windows through **Update to …** in the tray menu. Each
+update is checked against the key it was signed with before it installs.
 
 A new release: **Actions › Release › Run workflow** with the version (`0.2.0`, or `0.2.0-beta.1` for a pre-release),
 or push a tag `v0.2.0`. The workflow tests and builds both apps on GitHub, signs the Mac app, and publishes them with

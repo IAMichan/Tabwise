@@ -173,6 +173,10 @@ size_t nextChunkLength(const std::string &s) {
     return wordEnd > i ? wordEnd : end;
 }
 
+bool endsWith(const std::string &s, const std::string &end) {
+    return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
+}
+
 std::string readDisplayMode() {
     const char *xdg = getenv("XDG_CONFIG_HOME");
     std::string path = xdg && *xdg ? std::string(xdg) : std::string(getenv("HOME") ? getenv("HOME") : "") + "/.config";
@@ -241,6 +245,8 @@ private:
     bool continuing_ = false;
     int retries_ = 0;
     std::string beforeAtKey_;
+    // The character the last key typed ("" for other keys): the text before the cursor must end with it.
+    std::string typedAtKey_;
 
     // The suggestion on screen.
     std::string suggestion_;
@@ -415,12 +421,16 @@ private:
         if (!ic || !usable(ic)) return;
         std::string before, after;
         if (!context(ic, before, after)) return;
-        // The app has not sent the text after the key yet: look again shortly.
-        if (hasSurrounding(ic) && before == beforeAtKey_ && retries_ < 3) {
+        // The app has not sent the text after the key yet: look again shortly. With fast typing the text can lag more
+        // than one key behind ("…you a" while "…you as" is typed), so it must also end with the character just typed.
+        const bool stale = hasSurrounding(ic) && (before == beforeAtKey_ || !endsWith(before, typedAtKey_));
+        if (stale && retries_ < 3) {
             ++retries_;
             schedule(ic, 20000);
             return;
         }
+        // Still old text: a suggestion for it would be wrong ("s soon as possible." after "as"). The next key asks again.
+        if (stale && !endsWith(before, typedAtKey_)) return;
         // Typing along with the suggestion keeps it.
         if (!suggestion_.empty() && shownIc_.get() == ic && before.size() >= shownBefore_.size() &&
             before.compare(0, shownBefore_.size(), shownBefore_) == 0) {
@@ -503,6 +513,7 @@ private:
                     shownIc_.unwatch();
                     continuing_ = true;
                     retries_ = 3;
+                    typedAtKey_.clear();
                     schedule(ic, 30000);
                 } else {
                     show(ic, rest, before);
@@ -558,6 +569,8 @@ private:
         std::string before, after;
         beforeAtKey_.clear();
         if (hasSurrounding(ic) && context(ic, before, after)) beforeAtKey_ = before;
+        typedAtKey_.clear();
+        if (unicode >= 0x20 && unicode != 0x7F) appendUtf8(typedAtKey_, unicode);
         schedule(ic, 25000);
     }
 };

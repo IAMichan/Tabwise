@@ -130,30 +130,72 @@ enum CompletionModelLocator {
     }
 }
 
-/// What autocomplete runs on: a GGUF file through llama.cpp.
+/// What autocomplete runs on: a GGUF file through llama.cpp, an MLX model, or a model outside this app (a model API, a server
+/// on this Mac, or your subscription through its agent).
 enum CompletionSource: Equatable {
     case gguf(CompletionModelFile)
+    case brain(id: String, title: String)
+    case remote(provider: AIProvider, model: String)
 
-    /// Stored in the settings as the model choice: the file's path.
+    /// Stored in the settings as the model choice: a file path, "brain:" and the MLX model's id, or "api:<provider>:<model>".
     var identity: String {
         switch self {
         case .gguf(let file): return file.url.path
+        case .brain(let id, _): return Self.brainPrefix + id
+        case .remote(let provider, let model): return Self.remotePrefix + provider.rawValue + ":" + model
         }
     }
 
     var title: String {
         switch self {
         case .gguf(let file): return file.title
+        case .brain(_, let title): return title
+        case .remote(let provider, let model): return model.isEmpty ? provider.title : "\(provider.title) · \(model)"
         }
+    }
+
+    /// A model outside this app: each request costs one, so nothing is written ahead (`CompletionEngine.isRemote`).
+    var isRemote: Bool {
+        if case .remote = self { return true }
+        return false
+    }
+
+    /// Whether what you type leaves this Mac with it.
+    var leavesMac: Bool {
+        if case .remote(let provider, _) = self { return provider.leavesMac }
+        return false
+    }
+
+    static let brainPrefix = "brain:"
+    static let remotePrefix = "api:"
+
+    /// The provider and model of a stored "api:<provider>:<model>"; nil for anything else.
+    static func remote(stored: String) -> (provider: AIProvider, model: String)? {
+        guard stored.hasPrefix(remotePrefix) else { return nil }
+        let rest = stored.dropFirst(remotePrefix.count)
+        let name = rest.prefix { $0 != ":" }
+        guard let provider = AIProvider(rawValue: String(name)) else { return nil }
+        let model = rest.dropFirst(name.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (provider, model)
     }
 
     /// The source to use.
     /// - Parameters:
-    ///   - stored: the setting: empty for automatic, or a GGUF path.
+    ///   - stored: the setting: empty for automatic, a GGUF path, "brain:<id>" or "api:<provider>:<model>".
     ///   - files: GGUF files found on this Mac and in the app's folder, best first.
-    /// Automatic takes the best GGUF model found on this Mac, then one in the app's own folder.
-    static func resolve(stored: String, files: [CompletionModelFile]) -> CompletionSource? {
-        CompletionModelLocator.resolve(storedPath: stored, candidates: files).map { .gguf($0) }
+    ///   - brainModels: the MLX models on this Mac (id, title).
+    /// Automatic takes the best GGUF model on this Mac, then an MLX model; never a model outside this Mac, which only runs
+    /// when chosen.
+    static func resolve(stored: String, files: [CompletionModelFile], brainModels: [(id: String, title: String)] = []) -> CompletionSource? {
+        if stored.hasPrefix(brainPrefix) {
+            let id = String(stored.dropFirst(brainPrefix.count))
+            return brainModels.first { $0.id == id }.map { .brain(id: $0.id, title: $0.title) }
+        }
+        if let remote = remote(stored: stored) { return .remote(provider: remote.provider, model: remote.model) }
+        if stored.hasPrefix(remotePrefix) { return nil }
+        if !stored.isEmpty { return CompletionModelLocator.resolve(storedPath: stored, candidates: files).map { .gguf($0) } }
+        if let file = CompletionModelLocator.resolve(storedPath: "", candidates: files) { return .gguf(file) }
+        return brainModels.first.map { .brain(id: $0.id, title: $0.title) }
     }
 }
 

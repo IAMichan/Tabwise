@@ -89,16 +89,36 @@ final class AutocompleteTests: XCTestCase {
         XCTAssertNil(CompletionModelLocator.resolve(storedPath: "", candidates: []))
     }
 
-    func testSourcePicksAGGUFModel() throws {
+    func testSourcePicksAGGUFModelThenAnMLXModel() throws {
         let home = try makeHome()
         let file = home.appendingPathComponent("base.gguf")
         try sampleGGUF().write(to: file)
         let gguf = try XCTUnwrap(CompletionModelLocator.model(at: file, source: .found))
+        let mlx = [(id: "mlx-community/gemma", title: "Gemma"), (id: "mlx-community/qwen", title: "Qwen")]
 
-        XCTAssertEqual(CompletionSource.resolve(stored: "", files: [gguf])?.identity, file.path, "automatic takes the file found")
+        XCTAssertEqual(CompletionSource.resolve(stored: "", files: [gguf], brainModels: mlx)?.identity, file.path, "automatic takes the file found")
         XCTAssertEqual(CompletionSource.resolve(stored: file.path, files: [])?.identity, file.path, "a chosen file is used as it is")
+        XCTAssertEqual(CompletionSource.resolve(stored: "", files: [], brainModels: mlx), .brain(id: "mlx-community/gemma", title: "Gemma"),
+                       "without a GGUF model, an MLX model")
+        XCTAssertEqual(CompletionSource.resolve(stored: "brain:mlx-community/qwen", files: [gguf], brainModels: mlx),
+                       .brain(id: "mlx-community/qwen", title: "Qwen"), "a chosen MLX model wins over a GGUF file")
+        XCTAssertNil(CompletionSource.resolve(stored: "brain:gone", files: [gguf], brainModels: mlx))
         XCTAssertNil(CompletionSource.resolve(stored: "", files: []))
         XCTAssertNil(CompletionSource.resolve(stored: home.appendingPathComponent("gone.gguf").path, files: []))
+        XCTAssertEqual(CompletionSource.brain(id: "x", title: "X").identity, "brain:x")
+    }
+
+    func testAModelOutsideThisMacRunsOnlyWhenChosen() throws {
+        let chosen = CompletionSource.resolve(stored: "api:openai:gpt-4.1-mini", files: [])
+        XCTAssertEqual(chosen, .remote(provider: .openai, model: "gpt-4.1-mini"))
+        XCTAssertEqual(chosen?.identity, "api:openai:gpt-4.1-mini", "the identity round-trips")
+        XCTAssertEqual(chosen?.isRemote, true)
+        XCTAssertEqual(chosen?.leavesMac, true)
+        XCTAssertEqual(CompletionSource.resolve(stored: "api:ollama:", files: []), .remote(provider: .ollama, model: ""))
+        XCTAssertEqual(CompletionSource.remote(provider: .ollama, model: "").leavesMac, false, "a server on this Mac keeps the text here")
+        XCTAssertEqual(CompletionSource.resolve(stored: "api:claudeCode:haiku", files: []), .remote(provider: .claudeCode, model: "haiku"))
+        XCTAssertNil(CompletionSource.resolve(stored: "api:nobody:x", files: []), "an unknown provider is no choice")
+        XCTAssertNil(CompletionSource.resolve(stored: "", files: [], brainModels: []), "automatic never picks an API")
     }
 
     func testRecommendedModelIsGemmaForDutch() {

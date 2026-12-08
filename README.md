@@ -2,7 +2,7 @@
 
 Suggestions as you type, in any Mac app. A model on your Mac reads the sentence you are writing and shows how it goes
 on as gray text at the cursor. **Tab** takes the next word, **⇧Tab** the whole suggestion, and typing what it says keeps
-the rest. Nothing you type leaves your Mac.
+the rest. By default nothing you type leaves your Mac; a model API or your subscription only runs when you choose one.
 
 Nook Autocomplete is the autocomplete of [Nook](https://github.com/IAMichan/Nook) as an app of its own: a small menu bar
 app without the rest of Nook. Nook keeps its own copy.
@@ -10,12 +10,17 @@ app without the rest of Nook. Nook keeps its own copy.
 ## What it does
 
 - Inline suggestions in any app, with the font, size and color of the text you type in.
-- 100% local: a GGUF model through `llama.cpp` on Metal. It finds the models already on your Mac (Nook's, LM Studio's,
-  the Hugging Face and llama.cpp caches), or downloads a recommended one in Settings.
+- Local by default: a GGUF model through `llama.cpp` on Metal, or an MLX model. It finds the models already on your Mac
+  (Nook's GGUF and MLX models, LM Studio's, the Hugging Face and llama.cpp caches), or downloads a recommended one in
+  Settings.
+- Or a model outside this Mac, when you choose one: a model API with your own key (Anthropic, OpenAI, Gemini, Mistral,
+  OpenRouter and more), Ollama or LM Studio, or your Claude or ChatGPT subscription through Claude Code or Codex.
 - Instructions for all apps, per app and per website; apps and sites can be turned off one by one.
 - Context from the window you write in (the mail you reply to, the chat), the window title, and optionally the
   clipboard.
-- Learns from your own writing, encrypted on this Mac (the key lives in your Keychain).
+- **About you**: facts you write about yourself; the ones that fit what you are writing go along.
+- Learns from your own writing, encrypted on this Mac (the key lives in your Keychain), and can train a personal model
+  (a LoRA adapter) on it, on this Mac.
 - An emoji picker (`:smile`), typo fixes, other words for a selected word, and statistics.
 - Pauses on battery by default, or runs lighter there.
 
@@ -38,9 +43,12 @@ Or from the command line:
 ```sh
 xcodegen
 xcodebuild -project NookAutocomplete.xcodeproj -scheme NookAutocomplete -configuration Release \
-  -derivedDataPath .build/DerivedData build
+  -derivedDataPath .build/DerivedData -skipMacroValidation build
 open ".build/DerivedData/Build/Products/Release/Nook Autocomplete.app"
 ```
+
+MLX's Hugging Face loader is a Swift macro: Xcode asks once to trust it, and `xcodebuild` needs
+`-skipMacroValidation`.
 
 `xcodegen` runs `Config/local-signing.sh` first: with an Apple Development certificate in your keychain, builds are
 signed with it, so macOS keeps the permissions you grant across builds. Without one the app is signed ad hoc and macOS
@@ -56,7 +64,8 @@ On first launch, Settings opens. Turn autocomplete on and allow:
 
 ```sh
 xcodegen
-xcodebuild -project NookAutocomplete.xcodeproj -scheme NookAutocomplete -derivedDataPath .build/DerivedData test
+xcodebuild -project NookAutocomplete.xcodeproj -scheme NookAutocomplete -derivedDataPath .build/DerivedData \
+  -skipMacroValidation test
 ```
 
 The tests compile the sources straight into the test bundle, so no app is launched: they never start the key listener
@@ -68,10 +77,15 @@ or open a window.
 | --- | --- |
 | `Sources/App` | The menu bar app: its icon and menu, and the Settings window. |
 | `Sources/Engine` | Autocomplete itself: key listener, field reader, prompt, `llama.cpp` engine, overlay, learning. |
+| `Sources/MLX` | MLX models: downloading and loading them, the MLX engine, and training the personal adapter. |
+| `Sources/Remote` | Models outside this Mac: model APIs, servers on this Mac, and your subscription through its agent. |
 | `Sources/Settings` | The Settings pages. |
 | `Sources/Support` | Texts in five languages (en, nl, de, fr, es), theme and settings components, permissions, storage. |
 | `Tests` | Unit tests for the engine and the texts. |
 
 ## License
 
-MIT, like Nook. `llama.cpp` (via [llama.swift](https://github.com/mattt/llama.swift)) is MIT licensed.
+MIT, like Nook. `llama.cpp` (via [llama.swift](https://github.com/mattt/llama.swift)) and
+[MLX Swift LM](https://github.com/ml-explore/mlx-swift-lm) are MIT licensed; Hugging Face's
+[swift-huggingface](https://github.com/huggingface/swift-huggingface) and
+[swift-transformers](https://github.com/huggingface/swift-transformers) are Apache-2.0.

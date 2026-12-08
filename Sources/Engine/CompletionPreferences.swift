@@ -120,9 +120,10 @@ struct CompletionPreferences: Codable, Equatable {
     /// The words taken today, next to Nook's icon in the menu bar.
     var menuBarCount = false
 
-    // Model: a GGUF path, or empty for automatic (see CompletionSource.resolve).
+    // Model: a GGUF path, "brain:<id>" for an MLX model, "api:<provider>:<model>" for a model API or your subscription, or
+    // empty for automatic (see CompletionSource.resolve).
     var modelPath = ""
-    /// A LoRA adapter (GGUF) for the model, applied on top of it; empty for none.
+    /// A LoRA adapter (GGUF) for a GGUF model, applied on top of it; empty for none. MLX models and APIs take none.
     var loraAdapterPath = ""
 
     // Context
@@ -130,6 +131,8 @@ struct CompletionPreferences: Codable, Equatable {
     /// The text around the field in the window being written in (see `CompletionScreenCapture`, or Accessibility without it).
     var screenContext = true
     var clipboardContext = false
+    /// The facts in `aboutYou` that fit what is being written go into the prompt (see `AboutYou.pick`).
+    var memoryContext = true
 
     // Personal
     var instructions = ""
@@ -139,6 +142,11 @@ struct CompletionPreferences: Codable, Equatable {
     /// field already held or a paste.
     var learnWithoutSuggestion = true
     var personalStrength = 0.3
+    /// Write with the personal adapter trained on this Mac (see `CompletionAdapter`), when there is one for the model.
+    var personalAdapter = true
+    /// Facts about the user, one per entry ("I work at IM Digital as a developer"), written in Settings: the ones that fit
+    /// what is being written go along (`AboutYou.pick`).
+    var aboutYou: [String] = []
     /// The hints on the General page to turn on learning and to fill in instructions were put away with "Not now".
     var personalHintsDismissed = false
 

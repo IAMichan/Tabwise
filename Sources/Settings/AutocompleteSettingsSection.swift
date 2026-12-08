@@ -2,8 +2,8 @@ import SwiftUI
 import Charts
 import UniformTypeIdentifiers
 
-/// The Settings pages: suggestions as you type in any app, with a GGUF model on this Mac. One page per part (general, apps,
-/// style, playground, statistics), picked in the sidebar.
+/// The Settings pages: suggestions as you type in any app, with a GGUF or MLX model on this Mac, or a model API or your
+/// subscription. One page per part (general, apps, style, playground, statistics), picked in the sidebar.
 struct AutocompleteSettingsSection: View {
     /// The page this shows.
     let page: AutocompleteSettingsTab
@@ -42,7 +42,12 @@ struct AutocompleteSettingsSection: View {
                 switch page {
                 case .general:
                     modelSection
-                    downloadSection
+                    if CompletionSource.remote(stored: store.prefs.modelPath) != nil {
+                        RemoteModelSection()
+                    } else {
+                        downloadSection
+                        MLXModelsSection()
+                    }
                     suggestionsSection
                     batterySection
                     AutocompleteKeysSection()
@@ -51,7 +56,9 @@ struct AutocompleteSettingsSection: View {
                     sitesSection
                 case .style:
                     contextSection
+                    AboutYouSection()
                     personalSection
+                    AutocompleteAdapterSection()
                     extrasSection
                 case .playground:
                     AutocompletePlaygroundSection()
@@ -196,6 +203,10 @@ struct AutocompleteSettingsSection: View {
     private func sourceLabel(_ source: CompletionSource) -> String {
         switch source {
         case .gguf(let file): return sourceLabel(file.source)
+        case .brain: return tr("autocomplete.source.brain")
+        case .remote(let provider, _):
+            return provider.isSubscription ? tr("autocomplete.source.subscription")
+                : provider.isLocalServer ? tr("autocomplete.source.server") : tr("autocomplete.source.api")
         }
     }
 
@@ -210,24 +221,32 @@ struct AutocompleteSettingsSection: View {
 
     private var modelSection: some View {
         Section {
-            Picker(tr("autocomplete.model"), selection: $store.prefs.modelPath) {
+            Picker(tr("autocomplete.model"), selection: modelChoice) {
                 Text(tr("autocomplete.modelAuto")).tag("")
+                ForEach(autocomplete.brainModels, id: \.id) { model in
+                    Text("\(model.title) · \(tr("autocomplete.source.brain"))").tag(CompletionSource.brainPrefix + model.id)
+                }
                 ForEach(autocomplete.candidates) { model in
                     Text("\(model.title) · \(model.sizeText) · \(sourceLabel(model.source))").tag(model.url.path)
                 }
-                if !store.prefs.modelPath.isEmpty,
+                if !store.prefs.modelPath.isEmpty, !isRemote, !store.prefs.modelPath.hasPrefix(CompletionSource.brainPrefix),
                    !autocomplete.candidates.contains(where: { $0.url.path == store.prefs.modelPath }) {
                     Text((store.prefs.modelPath as NSString).lastPathComponent).tag(store.prefs.modelPath)
                 }
+                Divider()
+                Text(tr("autocomplete.remote.choice")).tag(Self.remoteTag)
             }
             .onChange(of: store.prefs.modelPath) { _, _ in autocomplete.refresh() }
-            LabeledContent(tr("autocomplete.modelFile")) {
-                // Side by side while they fit; under each other in a narrow window or a longer language.
-                ViewThatFits(in: .horizontal) {
-                    HStack { modelFileButtons }
-                    VStack(alignment: .trailing) { modelFileButtons }
+            if !isRemote {
+                LabeledContent(tr("autocomplete.modelFile")) {
+                    // Side by side while they fit; under each other in a narrow window or a longer language.
+                    ViewThatFits(in: .horizontal) {
+                        HStack { modelFileButtons }
+                        VStack(alignment: .trailing) { modelFileButtons }
+                    }
                 }
             }
+            if !isRemote, !store.prefs.modelPath.hasPrefix(CompletionSource.brainPrefix) {
             LabeledContent {
                 HStack {
                     Text(store.prefs.loraAdapterPath.isEmpty ? tr("autocomplete.lora.none") : (store.prefs.loraAdapterPath as NSString).lastPathComponent)
@@ -242,8 +261,26 @@ struct AutocompleteSettingsSection: View {
                 SettingInfoLabel(tr("autocomplete.lora"), info: tr("autocomplete.lora.detail"))
             }
             .onChange(of: store.prefs.loraAdapterPath) { _, _ in autocomplete.refresh() }
+            }
         } header: {
             SettingsSectionTitle(tr("autocomplete.section.model"), info: tr("autocomplete.modelFooter"))
+        }
+    }
+
+    /// The picker's tag for "a model outside this Mac": the provider and model themselves are chosen below it
+    /// (`RemoteModelSection`).
+    private static let remoteTag = "api:"
+
+    private var isRemote: Bool { CompletionSource.remote(stored: store.prefs.modelPath) != nil }
+
+    /// The model choice, with every model API and subscription under one entry.
+    private var modelChoice: Binding<String> {
+        Binding {
+            isRemote ? Self.remoteTag : store.prefs.modelPath
+        } set: { choice in
+            guard choice == Self.remoteTag else { store.prefs.modelPath = choice; return }
+            guard !isRemote else { return }
+            store.prefs.modelPath = RemoteModelSection.stored(.claude, model: AIProvider.claude.defaultModel)
         }
     }
 
@@ -457,6 +494,7 @@ struct AutocompleteSettingsSection: View {
     private var contextSection: some View {
         Section {
             SettingToggle(tr("autocomplete.context.window"), detail: tr("autocomplete.context.windowDetail"), isOn: $store.prefs.windowContext)
+            SettingToggle(tr("autocomplete.context.memory"), detail: tr("autocomplete.context.memoryDetail"), isOn: $store.prefs.memoryContext)
             SettingToggle(tr("autocomplete.context.screen"), detail: tr("autocomplete.context.screenDetail"), isOn: $store.prefs.screenContext)
             SettingToggle(tr("autocomplete.context.clipboard"), detail: tr("autocomplete.context.clipboardDetail"), isOn: $store.prefs.clipboardContext)
         } header: {

@@ -7,12 +7,13 @@ import Combine
 /// away. Also: emoji by name (`:lachen`) or for an emoticon (`:-)`), a fix for the word you just mistyped, and other words for
 /// a selected word. In terminals only in a coding agent's prompt (see `CompletionTerminal`).
 ///
-/// The text before the cursor is read through the Accessibility API, given to the model on this Mac and forgotten again.
-/// Password fields are never read, and nothing runs while macOS Secure Input is on. The model is a GGUF file: by default the
-/// one already on this Mac (another app's or Nook's), or one this app downloads itself.
+/// The text before the cursor is read through the Accessibility API, given to the model and forgotten again. Password
+/// fields are never read, and nothing runs while macOS Secure Input is on. The model is a GGUF file (by default the one
+/// already on this Mac, another app's or Nook's, or one this app downloads itself), an MLX model, or, when you choose one,
+/// a model outside this Mac: a model API with your key or your subscription (`RemoteCompleter`).
 ///
 /// The flow: key watcher → short pause → read the field → proposal → overlay. The app adds the text around the field on
-/// screen.
+/// screen and the facts about you that fit (`AboutYou`).
 @MainActor
 final class AutocompleteController: ObservableObject {
     static let shared = AutocompleteController()
@@ -28,6 +29,8 @@ final class AutocompleteController: ObservableObject {
     @Published private(set) var activeModel: CompletionSource?
     /// The lighter model this Mac has for the battery (see `CompletionPower.lighterModel`), whether or not it runs now.
     @Published private(set) var lighterModel: CompletionModelFile?
+    /// The MLX models on this Mac, which autocomplete can use too.
+    @Published private(set) var brainModels: [(id: String, title: String)] = []
     @Published private(set) var trusted = AXIsProcessTrusted()
     /// Apps typed in since launch (bundle id → name), for the per-app settings.
     @Published private(set) var seenApps: [String: String] = [:]
@@ -255,7 +258,9 @@ final class AutocompleteController: ObservableObject {
             }.value
             // A scan that started before a file was deleted still lists it.
             candidates = found.filter { FileManager.default.fileExists(atPath: $0.url.path) }
-            let usual = CompletionSource.resolve(stored: prefs.modelPath, files: found)
+            EmbeddedModel.shared.refreshInstalled()
+            brainModels = EmbeddedModel.shared.autocompleteModels
+            let usual = CompletionSource.resolve(stored: prefs.modelPath, files: found, brainModels: brainModels)
             if case .gguf(let file) = usual { lighterModel = CompletionModelLocator.lighter(than: file, candidates: found) } else { lighterModel = nil }
             let model = power.lighterModel ? lighterModel.map(CompletionSource.gguf) ?? usual : usual
             if model?.identity != activeModel?.identity || (completer != nil && loadedAdapter != adapterIdentity(for: model)) { unload() }
@@ -275,6 +280,7 @@ final class AutocompleteController: ObservableObject {
             // Paused on battery: no model in memory for suggestions that do not come; the first key on the charger loads it.
             guard !power.paused else { return }
             if completer == nil, await loadedCompleter(for: model) != nil { scheduleUnload() }
+            if case .brain(let id, _) = model { EmbeddedModel.shared.preloadForAutocomplete(id) }
         }
     }
 
@@ -1279,7 +1285,7 @@ final class AutocompleteController: ObservableObject {
     /// adds it to the suggestion in one go while that is still on screen. Taken or typed through in part meanwhile, it is added
     /// after what is left; taken whole, it is the next suggestion (it is `upcoming`, see `continueAtOnce`).
     private func extend(_ completion: Completion, after sure: Float) {
-        guard let model = activeModel else { return }
+        guard let model = activeModel, !model.isRemote else { return }
         var next = completion.snapshot
         next.before = completion.anchor + completion.suggestion.remaining
         let before = next.before
@@ -1327,7 +1333,7 @@ final class AutocompleteController: ObservableObject {
     /// Starts writing how the text goes on after the whole suggestion on screen (see `upcoming`).
     private func writeAhead(for completion: Completion) {
         // On battery the next suggestion is written once the last word is taken, not for every one that shows.
-        guard power.writesAhead, let model = activeModel else { return }
+        guard power.writesAhead, let model = activeModel, !model.isRemote else { return }
         let rest = completion.suggestion.remaining
         let typed = NSSpellChecker.isAutomaticQuoteSubstitutionEnabled ? CompletionTypography.smartQuotes(rest, after: completion.anchor.last) : rest
         var next = completion.snapshot
@@ -1434,6 +1440,7 @@ final class AutocompleteController: ObservableObject {
         // than the newest or strongest overall: unrelated ones pull the model toward other people and other subjects.
         let topic = input.topic(before: snapshot.before + snapshot.after, windowTitle: snapshot.windowTitle, site: snapshot.site,
                                 fieldHint: snapshot.placeholder)
+        if prefs.memoryContext { input.facts = AboutYou.pick(prefs.aboutYou, for: topic) }
         if prefs.learn, prefs.personalStrength > 0, let bundleID {
             input.samples = store.samples.relevant(for: bundleID, about: topic, excluding: snapshot.before + snapshot.after, limit: 2)
             input.phrases = frequentPhrases
@@ -1774,6 +1781,7 @@ final class AutocompleteController: ObservableObject {
         guard let model = activeModel else { return nil }
         var input = CompletionContext(before: before)
         input.instructions = prefs.instructions(app: nil, site: nil)
+        if prefs.memoryContext { input.facts = AboutYou.pick(prefs.aboutYou, for: input.topic(before: before)) }
         let prompt = builder.build(input)
         var options = CompletionOptions(maxWords: prefs.maxWords, eagerness: prefs.eagerness)
         if continuing { options = options.continuing() }
@@ -1806,7 +1814,14 @@ final class AutocompleteController: ObservableObject {
                 let loaded: any CompletionEngine
                 switch model {
                 case .gguf(let file):
-                    loaded = try await LlamaCompleter.load(path: file.url.path, adapter: adapter.isEmpty ? nil : adapter)
+                    // The personal adapter is sealed on disk: opened into a private file for llama.cpp to read, then deleted.
+                    let opened = adapter == Self.personalAdapterIdentity ? store.openedAdapter() : nil
+                    defer { opened.map { try? FileManager.default.removeItem(at: $0) } }
+                    let path = opened?.path ?? (adapter == Self.personalAdapterIdentity ? "" : adapter)
+                    loaded = try await LlamaCompleter.load(path: file.url.path, adapter: path.isEmpty ? nil : path)
+                // An MLX model is loaded on the first suggestion (see `EmbeddedModel`); nothing to wait for here.
+                case .brain(let id, _): loaded = BrainCompleter(modelID: id)
+                case .remote(let provider, let model): loaded = RemoteCompleter(provider: provider, model: model)
                 }
                 // Another model was chosen while this one loaded: let it go.
                 guard activeModel?.identity == identity else { return nil }
@@ -1826,11 +1841,54 @@ final class AutocompleteController: ObservableObject {
         return result
     }
 
-    /// The LoRA adapter (a GGUF file chosen in Settings) the model runs with; empty for none.
-    private func adapterIdentity(for model: CompletionSource?) -> String { prefs.loraAdapterPath }
+    /// Which adapter the model runs with: a LoRA file chosen in Settings, else the personal adapter trained on this Mac when it
+    /// was made for this very file (`CompletionAdapterInfo.fits`), else none. Only a GGUF model takes one.
+    private func adapterIdentity(for model: CompletionSource?) -> String {
+        guard case .gguf(let file) = model else { return "" }
+        if !prefs.loraAdapterPath.isEmpty { return prefs.loraAdapterPath }
+        guard prefs.personalAdapter, let info = store.adapter, info.fits(file: file.url, size: Self.fileSize(file.url)) else { return "" }
+        return Self.personalAdapterIdentity
+    }
+
+    private static let personalAdapterIdentity = "personal-adapter"
 
     static func fileSize(_ url: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    // MARK: Personal adapter
+
+    /// Why a personal adapter cannot be trained for the model autocomplete runs now; nil when it can.
+    enum AdapterObstacle: Equatable {
+        case noGGUFModel
+        case unsupportedModel
+        case memory
+        case tooFewExamples(Int)
+    }
+
+    /// The GGUF model the adapter would be trained for, with the MLX model to train it on.
+    var adapterTarget: (file: URL, base: CompletionAdapterBase.Base)? {
+        guard case .gguf(let file) = activeModel, let base = CompletionAdapterBase.base(forModelFile: file.url.lastPathComponent) else { return nil }
+        return (file.url, base)
+    }
+
+    /// The examples a training would use now: the writing autocomplete recorded.
+    func adapterExamples() -> [CompletionAdapter.Example] {
+        CompletionAdapter.examples(samples: store.samples.samples)
+    }
+
+    func adapterObstacle(examples: Int) -> AdapterObstacle? {
+        guard case .gguf = activeModel else { return .noGGUFModel }
+        guard adapterTarget != nil else { return .unsupportedModel }
+        guard ProcessInfo.processInfo.physicalMemory >= CompletionAdapterBase.minimumMemory else { return .memory }
+        guard examples >= CompletionAdapter.minimumExamples else { return .tooFewExamples(examples) }
+        return nil
+    }
+
+    func trainAdapter() {
+        let examples = adapterExamples()
+        guard adapterObstacle(examples: examples.count) == nil, let target = adapterTarget else { return }
+        CompletionAdapterTraining.shared.start(model: target.file, size: Self.fileSize(target.file), base: target.base, examples: examples)
     }
 
     private func scheduleUnload() {

@@ -1,8 +1,8 @@
 import Foundation
 
-/// A model that continues text for autocomplete: `LlamaCompleter` (a GGUF file through llama.cpp). An engine works this
-/// way: a certainty threshold, the
-/// prompt kept in the model's cache between keys, a bonus for the user's own words, other words to pick, and the candidates
+/// A model that continues text for autocomplete: `LlamaCompleter` (a GGUF file through llama.cpp), `BrainCompleter` (an
+/// MLX model) or `RemoteCompleter` (a model API or your subscription). The two on this Mac work the same way: a certainty
+/// threshold, the prompt kept in the model's cache between keys, a bonus for the user's own words, other words to pick, and the candidates
 /// that start with the next likeliest words written side by side in one batch, the surest shown (see `CompletionRanking`).
 protocol CompletionEngine: AnyObject, Sendable {
     /// The source it runs (`CompletionSource.identity`).
@@ -30,9 +30,13 @@ protocol CompletionEngine: AnyObject, Sendable {
     func alternatives(prompt: CompletionPrompt, excluding: String, followedBy: String, count: Int) async -> [String]
     /// Leans generation toward words the user writes often. Strength 0 turns it off.
     func setPersonalization(words: [String: Double], strength: Double)
+    /// Each request goes to a model outside this app and costs one (`RemoteCompleter`): nothing is asked ahead of the user.
+    var isRemote: Bool { get }
 }
 
 extension CompletionEngine {
+    var isRemote: Bool { false }
+
     func complete(prompt: CompletionPrompt, options: CompletionOptions, partial: (@Sendable (String) -> Void)?) async -> CompletionResult? {
         await complete(prompt: prompt, options: options, partial: partial, branches: nil)
     }

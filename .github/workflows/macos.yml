@@ -25,7 +25,7 @@ jobs:
     env:
       DERIVED_DATA: ${{ github.workspace }}/.build/DerivedData
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Select Xcode 27
         run: |
@@ -37,7 +37,7 @@ jobs:
         run: brew install xcodegen
 
       # The Swift packages (MLX, llama.cpp, Hugging Face), cached by project.yml.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ env.DERIVED_DATA }}/SourcePackages
           key: packages-${{ hashFiles('project.yml') }}

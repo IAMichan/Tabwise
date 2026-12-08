@@ -74,12 +74,16 @@ pub enum Gpu {
 }
 
 /// What "auto" means: the 4B model on a graphics card with room for it (about 130 ms a suggestion on a laptop RTX
-/// 3050), the 1.7B one on integrated graphics or a small card (about 65 ms there), the 0.6B one on the CPU alone.
+/// 3050), the 1.7B one on a small card (about 65 ms there), the 0.6B one on integrated graphics and the CPU.
+///
+/// Integrated graphics and the CPU are too slow for the 1.7B one: on a Core Ultra 5 225U (Arrow Lake-U) it takes a
+/// median 390 ms a suggestion on the GPU and 303 ms on the CPU, the 0.6B one 132 ms on the CPU. The 0.6B one still
+/// writes plain, correct Dutch ("voor de volgende week", "om half acht"); the 1.7B one is better at longer phrases.
 pub fn auto_model(gpu: Gpu) -> &'static CatalogModel {
     let id = match gpu {
         Gpu::Card(free) if free >= 3000 => "qwen3-4b",
-        Gpu::Card(_) | Gpu::Integrated => "qwen3-1.7b",
-        Gpu::None => "qwen3-0.6b",
+        Gpu::Card(_) => "qwen3-1.7b",
+        Gpu::Integrated | Gpu::None => "qwen3-0.6b",
     };
     CatalogModel::by_id(id).expect("catalog")
 }
@@ -119,7 +123,7 @@ mod tests {
     fn choices() {
         assert_eq!(auto_model(Gpu::Card(3370)).id, "qwen3-4b");
         assert_eq!(auto_model(Gpu::Card(2000)).id, "qwen3-1.7b");
-        assert_eq!(auto_model(Gpu::Integrated).id, "qwen3-1.7b");
+        assert_eq!(auto_model(Gpu::Integrated).id, "qwen3-0.6b");
         assert_eq!(auto_model(Gpu::None).id, "qwen3-0.6b");
         assert_eq!(ModelChoice::from_config("QWEN3-4B", Gpu::None), ModelChoice::Catalog(CatalogModel::by_id("qwen3-4b").unwrap()));
         assert!(matches!(ModelChoice::from_config("C:/x.gguf", Gpu::None), ModelChoice::File(_)));

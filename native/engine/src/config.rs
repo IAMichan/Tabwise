@@ -12,7 +12,7 @@ pub struct Config {
     pub enabled: bool,
     /// "auto", a catalog id (see `models.rs`), or the path of a `.gguf` file.
     pub model: String,
-    /// "auto" (the fastest GPU), "cpu", or a llama.cpp device such as "Vulkan1".
+    /// "auto" (a graphics card, else the CPU: it beats integrated graphics), "cpu", or a llama.cpp device such as "Vulkan1".
     pub gpu: String,
     /// At most this many words per suggestion.
     pub max_words: usize,
@@ -71,7 +71,7 @@ const HEADER: &str = "\
 # Tabwise settings. Saved changes apply within a second.
 #
 # model:       \"auto\", one of: qwen3-0.6b, qwen3-1.7b, qwen3-4b, gemma3-1b, gemma3-4b, or a path to a .gguf file
-# gpu:         \"auto\" (fastest GPU), \"cpu\", or a llama.cpp device like \"Vulkan1\" (see tabwise.log for the list)
+# gpu:         \"auto\" (graphics card, else CPU), \"cpu\", or a llama.cpp device like \"Vulkan1\" (see tabwise.log for the list)
 # max_words:   longest suggestion, in words
 # eagerness:   0.0 (only sure suggestions) .. 1.0 (eager)
 # delay_ms:    wait after a key before suggesting

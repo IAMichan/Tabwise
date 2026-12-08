@@ -65,7 +65,11 @@ pub fn parse_devices(text: &str) -> Vec<Device> {
         .collect()
 }
 
-/// The device for "auto": a graphics card before integrated graphics, the one with the most free memory first.
+/// The device for "auto": the graphics card with the most free memory, or the CPU when there is only integrated
+/// graphics. A suggestion is a handful of tokens one after the other, and on integrated graphics each of those is
+/// slower than on the CPU: on an Intel Core Ultra 5 225U (Arrow Lake-U, Mesa) llama-server takes 46 ms a token for
+/// Qwen3 0.6B on the GPU and 15 ms on the CPU, a median suggestion 362 ms against 132 ms. `gpu = "Vulkan0"` still
+/// picks the integrated GPU.
 pub fn pick_device(choice: &str, devices: &[Device]) -> Option<Device> {
     let choice = choice.trim();
     if choice.eq_ignore_ascii_case("cpu") {
@@ -74,7 +78,7 @@ pub fn pick_device(choice: &str, devices: &[Device]) -> Option<Device> {
     if !choice.is_empty() && !choice.eq_ignore_ascii_case("auto") {
         return devices.iter().find(|d| d.id.eq_ignore_ascii_case(choice)).cloned();
     }
-    devices.iter().max_by_key(|d| (!d.integrated(), d.free_mb)).cloned()
+    devices.iter().filter(|d| !d.integrated()).max_by_key(|d| d.free_mb).cloned()
 }
 
 pub fn free_port() -> u16 {
@@ -262,8 +266,9 @@ mod tests {
     }
 
     #[test]
-    fn integrated_alone_is_still_used() {
+    fn integrated_alone_means_the_cpu() {
         let devices = parse_devices("  Vulkan0: Intel(R) Graphics (ARL) (7800 MiB, 7000 MiB free)");
-        assert_eq!(pick_device("auto", &devices).unwrap().id, "Vulkan0");
+        assert_eq!(pick_device("auto", &devices), None);
+        assert_eq!(pick_device("Vulkan0", &devices).unwrap().id, "Vulkan0");
     }
 }

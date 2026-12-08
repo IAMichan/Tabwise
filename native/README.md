@@ -25,6 +25,9 @@ rest. When a suggestion no longer fits where the cursor is, Tab simply goes to t
 Measured on a laptop with an RTX 3050 Ti and Qwen3 1.7B Base: median ~60 ms per suggestion, ~100 ms with token
 healing on a half word.
 
+Without a graphics card Tabwise runs Qwen3 0.6B Base on the CPU: median ~130 ms on an Intel Core Ultra 5 225U. Its
+integrated graphics are slower than its CPU here (~360 ms with the same model), so `auto` leaves them alone.
+
 ## Install
 
 **Windows** (no admin rights):
@@ -56,7 +59,7 @@ within a second.
 | Setting | |
 | --- | --- |
 | `model` | `auto`, `qwen3-0.6b`, `qwen3-1.7b`, `gemma3-1b`, `qwen3-4b`, `gemma3-4b`, or a path to a `.gguf` |
-| `gpu` | `auto` (the fastest GPU), `cpu`, or a device such as `Vulkan1` (listed in `tabwise.log`) |
+| `gpu` | `auto` (a graphics card, or else the CPU, which is faster than integrated graphics), `cpu`, or a device such as `Vulkan1` (listed in `tabwise.log`) |
 | `max_words`, `eagerness` | how long and how bold suggestions are |
 | `about_me`, `instructions` | a few lines that go along with every suggestion |
 | `disabled_apps` | programs where Tabwise stays quiet (`code.exe`, `kitty`, …) |

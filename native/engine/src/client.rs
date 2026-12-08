@@ -116,17 +116,18 @@ fn token_probability(chunk: &Value) -> Option<f32> {
 pub struct Client {
     agent: ureq::Agent,
     base_url: String,
+    authorization: String,
 }
 
 impl Client {
-    pub fn new(base_url: &str) -> Self {
+    pub fn new(base_url: &str, api_key: &str) -> Self {
         // Kept alive between requests: no new connection per key.
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(2))
             .timeout_read(Duration::from_secs(20))
             .max_idle_connections_per_host(2)
             .build();
-        Self { agent, base_url: base_url.trim_end_matches('/').to_string() }
+        Self { agent, base_url: base_url.trim_end_matches('/').to_string(), authorization: format!("Bearer {api_key}") }
     }
 
     /// One streamed request; `on_token(text, probability)` returns false to stop reading (which closes the
@@ -153,8 +154,12 @@ impl Client {
         if let Some(grammar) = grammar {
             body["grammar"] = Value::String(grammar);
         }
-        let response =
-            self.agent.post(&format!("{}/completion", self.base_url)).send_json(body).map_err(|e| format!("llama-server: {e}"))?;
+        let response = self
+            .agent
+            .post(&format!("{}/completion", self.base_url))
+            .set("Authorization", &self.authorization)
+            .send_json(body)
+            .map_err(|e| format!("llama-server: {e}"))?;
         let reader = BufReader::new(response.into_reader());
         for line in reader.lines() {
             if cancelled() {
@@ -183,6 +188,7 @@ impl Client {
         let value: Value = self
             .agent
             .post(&format!("{}/completion", self.base_url))
+            .set("Authorization", &self.authorization)
             .send_json(body)
             .map_err(|e| format!("llama-server: {e}"))?
             .into_json()

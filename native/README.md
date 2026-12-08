@@ -28,6 +28,23 @@ healing on a half word.
 Without a graphics card Tabwise runs Qwen3 0.6B Base on the CPU: median ~130 ms on an Intel Core Ultra 5 225U. Its
 integrated graphics are slower than its CPU here (~360 ms with the same model), so `auto` leaves them alone.
 
+## How good it is
+
+`tabwise eval` types the texts in `eval/corpus.txt` (Dutch and English mail, chat and prompts) position by position and
+compares every suggestion with what really follows. Qwen3 4B Base on a laptop RTX 3050 Ti:
+
+| Eagerness (tray: Hoeveel suggesties) | Shown at | Right | Wrong | First word | Whole suggestion |
+| --- | --- | --- | --- | --- | --- |
+| 0.0 (Minder) | 60% of positions | 82% | 75 | 94 ms | 119 ms |
+| **0.1 (Normaal, default)** | 63% | 80% | 88 | 90 ms | 115 ms |
+| 0.3 (Meer) | 74% | 72% | 145 | 92 ms | 119 ms |
+| 0.6 (Veel) | 86% | 64% | 214 | 103 ms | 146 ms |
+
+Other models at eagerness 0.3: Qwen3.5 4B is right more often (score 3.67 against 3.19) but needs 185 ms for the first
+word on this GPU; Gemma 4 E2B (2.93) and Gemma 3 4B (2.98) are slower and not better; Qwen3 1.7B (2.30) is the fast
+choice at 65 ms. The CUDA build of llama.cpp was no faster than Vulkan, and speculative decoding gave nothing for
+suggestions this short.
+
 ## Install
 
 **Windows** (no admin rights):

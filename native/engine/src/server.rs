@@ -81,6 +81,16 @@ pub fn pick_device(choice: &str, devices: &[Device]) -> Option<Device> {
     devices.iter().filter(|d| !d.integrated()).max_by_key(|d| d.free_mb).cloned()
 }
 
+/// 32 random hex characters from the operating system.
+fn random_key() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        bytes.copy_from_slice(&(seed ^ (std::process::id() as u128) << 64).to_le_bytes());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(8931)
 }
@@ -89,6 +99,8 @@ pub fn free_port() -> u16 {
 pub struct Server {
     child: Child,
     pub base_url: String,
+    /// The secret every request needs: llama-server listens on localhost, where web pages can reach it too.
+    pub api_key: String,
     pub model: PathBuf,
     pub device: Option<Device>,
     #[cfg(windows)]
@@ -98,7 +110,16 @@ pub struct Server {
 impl Server {
     pub fn start(server: &Path, model: &Path, device: Option<&Device>, context: u32) -> Result<Self, String> {
         let port = free_port();
+        let api_key = random_key();
         let mut command = Command::new(server);
+        // Locked down: a web page in the browser can reach localhost too. A secret per start (in the environment, not
+        // on the command line), no CORS for other origins, and no /slots, which would show the cached prompt: what
+        // the user typed.
+        command
+            .env("LLAMA_API_KEY", &api_key)
+            .args(["--cors-origins", "localhost", "--no-cors-credentials", "--no-slots"])
+            // Wait for the GPU without spinning a CPU core, so the rest of the computer stays quick.
+            .args(["--poll", "0"]);
         command
             .arg("-m")
             .arg(model)
@@ -147,6 +168,7 @@ impl Server {
         Ok(Self {
             child,
             base_url: format!("http://127.0.0.1:{port}"),
+            api_key,
             model: model.to_path_buf(),
             device: device.cloned(),
             #[cfg(windows)]
@@ -180,10 +202,14 @@ impl Server {
         for (prompt, n) in [(long.clone(), 1), (format!("{long}En nog"), 1), (format!("{long}En nog een paar woorden"), 8)] {
             let body =
                 serde_json::json!({"prompt": prompt, "n_predict": n, "cache_prompt": true, "id_slot": 0, "temperature": 0.0, "n_probs": 1});
-            let _ = agent.post(&format!("{}/completion", self.base_url)).send_json(body);
+            let _ = agent
+                .post(&format!("{}/completion", self.base_url))
+                .set("Authorization", &format!("Bearer {}", self.api_key))
+                .send_json(body);
         }
         let body = serde_json::json!({"prompt": "Hallo", "n_predict": 1, "cache_prompt": true, "id_slot": 0});
-        let _ = agent.post(&format!("{}/completion", self.base_url)).send_json(body);
+        let _ =
+            agent.post(&format!("{}/completion", self.base_url)).set("Authorization", &format!("Bearer {}", self.api_key)).send_json(body);
         log!("llama-server ready in {} ms (warm-up {} ms)", started.elapsed().as_millis(), warm.elapsed().as_millis());
         Ok(())
     }

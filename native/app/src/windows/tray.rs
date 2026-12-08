@@ -76,7 +76,7 @@ impl Tray {
         }
         let amount_menu = Submenu::new("Hoeveel suggesties", true);
         let mut amounts = Vec::new();
-        for (label, value) in [("Minder, alleen hele zekere", 0.1), ("Normaal", 0.3), ("Meer, ook gokken", 0.6)] {
+        for (label, value) in [("Minder, alleen hele zekere", 0.0), ("Normaal", 0.1), ("Meer", 0.3), ("Veel, ook gokken", 0.6)] {
             let item = CheckMenuItem::new(label, true, (config.eagerness - value).abs() < 0.05, None);
             amount_menu.append(&item).map_err(|e| e.to_string())?;
             amounts.push((value, item));

@@ -43,7 +43,7 @@ impl Default for Config {
             model: "auto".into(),
             gpu: "auto".into(),
             max_words: 6,
-            eagerness: 0.3,
+            eagerness: 0.1,
             context_chars: 1500,
             delay_ms: 20,
             about_me: String::new(),

@@ -1340,6 +1340,7 @@ version = "0.3.0"
 dependencies = [
  "dirs 5.0.1",
  "flate2",
+ "getrandom",
  "libc",
  "serde",
  "serde_json",

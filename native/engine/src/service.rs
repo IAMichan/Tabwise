@@ -223,7 +223,7 @@ impl Engine {
         self.set_status(Status::Starting);
         let mut server = Server::start(&binary, &model, device.as_ref(), 2048)?;
         server.wait_ready(Duration::from_secs(180))?;
-        let client = Arc::new(Client::new(&server.base_url));
+        let client = Arc::new(Client::new(&server.base_url, &server.api_key));
         *self.inner.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
         *self.inner.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(client);
         let device_name = device.map(|d| d.description).unwrap_or_else(|| "CPU".into());

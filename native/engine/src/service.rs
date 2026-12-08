@@ -164,7 +164,7 @@ impl Engine {
     fn progress(&self, what: &str) -> impl Fn(u64, u64) + '_ {
         let what = what.to_string();
         move |done, total| {
-            let percent = if total > 0 { (done * 100 / total) as u32 } else { 0 };
+            let percent = (done * 100).checked_div(total).unwrap_or(0) as u32;
             self.set_status(Status::Downloading { what: what.clone(), percent });
         }
     }

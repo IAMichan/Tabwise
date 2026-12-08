@@ -1,4 +1,5 @@
-# Builds and tests the Windows app (windows/): the Svelte frontend first, since the Tauri host embeds its build.
+# Builds and tests the Windows app (windows/): the Svelte frontend first, since the Tauri host embeds its build. It runs
+# on every pull request because the check is required to merge into main; pushes to main run it only for windows/.
 name: Windows
 
 on:
@@ -6,7 +7,6 @@ on:
     branches: [main]
     paths: ["windows/**", ".github/workflows/windows.yml"]
   pull_request:
-    paths: ["windows/**", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:

@@ -32,6 +32,18 @@ See [docs/AUTOCOMPLETE.md](docs/AUTOCOMPLETE.md) for how it works.
 Nook's Windows app with its history. It uses a model served by Ollama or LM Studio on your PC instead of `llama.cpp`,
 and is built and tested on Windows in CI. See [windows/README.md](windows/README.md) to build, run and test it.
 
+## Download
+
+Ready builds are on the [Releases](https://github.com/IAMichan/Tabwise/releases) page: a `.dmg` (and `.zip`) for Macs
+with Apple silicon and a Windows installer. No Xcode needed. The release notes say how to open a build the first time.
+
+A new release: **Actions › Release › Run workflow** with the version (`0.2.0`, or `0.2.0-beta.1` for a pre-release),
+or push a tag `v0.2.0`. The workflow tests and builds both apps on GitHub, signs the Mac app, and publishes them with
+checksums (`.github/workflows/release.yml`). Release builds are signed with one stable self-signed identity (the
+secrets `MACOS_SIGNING_P12` and `MACOS_SIGNING_P12_PASSWORD`, made with `scripts/make-release-identity.sh --upload`),
+so updates keep the permissions you granted. With a Developer ID and notary secrets it is notarized instead; see the
+top of the workflow.
+
 ## Requirements
 
 - macOS 15 or later, Apple silicon recommended.

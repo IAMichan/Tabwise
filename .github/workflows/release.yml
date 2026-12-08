@@ -1,0 +1,293 @@
+# Builds Tabwise for macOS and Windows and publishes them as a GitHub Release: a .dmg and a .zip of Tabwise.app (Apple
+# silicon), the Windows installer (.exe), and SHA-256 checksums. Nothing is built on your own Mac.
+#
+# New release: Actions › Release › Run workflow, enter the version (0.2.0, or 0.2.0-beta.1 for a pre-release). The run
+# tags the commit it builds as v<version>. Pushing a tag v<version> yourself does the same.
+#
+# macOS signing, best first, by the repository secrets that are set:
+#   MACOS_DEVELOPER_ID_P12 (+ _PASSWORD), with APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_PASSWORD (an app-specific password)
+#     and APPLE_TEAM_ID: signed with a Developer ID, notarized and stapled. macOS opens it without any warning. Needs a
+#     paid Apple Developer account.
+#   MACOS_SIGNING_P12 (+ _PASSWORD): a stable self-signed identity (scripts/make-release-identity.sh). Every release
+#     has the same signature, so Accessibility, Input Monitoring and Keychain access stay granted across updates.
+#     Gatekeeper warns on the first launch; the release notes say how to open it.
+# Without either the run fails: an ad-hoc signature changes with every build, and macOS would ask for every permission
+# again after each update.
+#
+# The Windows installer is not code-signed yet: SmartScreen warns on the first launch ("More info" › "Run anyway").
+name: Release
+run-name: Tabwise ${{ inputs.version || github.ref_name }}
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the v, such as 0.2.0 or 0.2.0-beta.1"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      marketing: ${{ steps.pick.outputs.marketing }}
+      tag: ${{ steps.pick.outputs.tag }}
+      prerelease: ${{ steps.pick.outputs.prerelease }}
+    steps:
+      - name: Pick the version
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="${INPUT_VERSION#v}"; fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
+            echo "::error::\"$VERSION\" is not a version like 0.2.0 or 0.2.0-beta.1."
+            exit 1
+          fi
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists."
+            exit 1
+          fi
+          # macOS shows only numbers as the version (CFBundleShortVersionString): 0.2.0-beta.1 is 0.2.0 there.
+          case "$VERSION" in *-*) PRERELEASE=true ;; *) PRERELEASE=false ;; esac
+          {
+            echo "version=$VERSION"
+            echo "marketing=${VERSION%%-*}"
+            echo "tag=$TAG"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG."
+
+  macos:
+    needs: version
+    # The image with Xcode 27: the project is made for it (project.yml, xcodeVersion).
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MARKETING: ${{ needs.version.outputs.marketing }}
+      DERIVED_DATA: ${{ github.workspace }}/.build/DerivedData
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # The Swift packages (MLX, llama.cpp, Hugging Face), cached by project.yml; Tabwise itself always rebuilds.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.DERIVED_DATA }}/SourcePackages
+          key: release-packages-${{ hashFiles('project.yml') }}
+
+      - name: Generate the project
+        run: xcodegen
+
+      # The tests compile the sources into the test bundle; no app is launched, no window opens and no key is posted.
+      - name: Test
+        run: |
+          xcodebuild test -project Tabwise.xcodeproj -scheme Tabwise -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$DERIVED_DATA" -skipMacroValidation -skipPackagePluginValidation
+
+      - name: Build
+        run: |
+          xcodebuild build -project Tabwise.xcodeproj -scheme Tabwise -configuration Release \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$DERIVED_DATA" \
+            -skipMacroValidation -skipPackagePluginValidation \
+            MARKETING_VERSION="$MARKETING" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+
+      # Each P12 is base64 in its secret, with its password in the matching *_PASSWORD secret. See the top.
+      - name: Import the signing identity
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: |
+          if [ -n "$DEVELOPER_ID_P12" ]; then KIND=developer-id; P12="$DEVELOPER_ID_P12"; PASS="$DEVELOPER_ID_PASSWORD"
+          elif [ -n "$SIGNING_P12" ]; then KIND=self-signed; P12="$SIGNING_P12"; PASS="$SIGNING_PASSWORD"
+          else
+            echo "::error::No signing identity in the secrets (MACOS_DEVELOPER_ID_P12 or MACOS_SIGNING_P12). Make one with scripts/make-release-identity.sh --upload."
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/identity.p12"
+          security import "$RUNNER_TEMP/identity.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/identity.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          # A self-signed certificate is not trusted, so ask for every code-signing identity, valid or not.
+          IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) .*/\1/p' | head -n 1)"
+          test -n "$IDENTITY"
+          { echo "SIGN_KIND=$KIND"; echo "SIGN_IDENTITY=$IDENTITY"; echo "SIGN_KEYCHAIN=$KEYCHAIN"; } >> "$GITHUB_ENV"
+          echo "Signing with a $KIND identity."
+
+      - name: Sign
+        run: |
+          APP="$DERIVED_DATA/Build/Products/Release/Tabwise.app"
+          test -d "$APP"
+          SIGN=(--force --sign "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN")
+          # Notarization needs the hardened runtime and a secure timestamp. A self-signed certificate has no team, so
+          # the runtime's library validation would refuse the app's own frameworks: that build goes without it.
+          if [ "$SIGN_KIND" = developer-id ]; then SIGN+=(--options runtime --timestamp); else SIGN+=(--timestamp=none); fi
+          # Nested code first, the app with its entitlements last.
+          find "$APP/Contents" -depth \( -name '*.framework' -o -name '*.dylib' -o -name '*.xpc' -o -name '*.appex' \) -print |
+            while IFS= read -r ITEM; do codesign "${SIGN[@]}" "$ITEM"; done
+          codesign "${SIGN[@]}" --entitlements Sources/App/Tabwise.entitlements "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          test -f "$(find "$APP" -name default.metallib -print -quit)"
+          mkdir -p "$RUNNER_TEMP/dist"
+          ditto "$APP" "$RUNNER_TEMP/dist/Tabwise.app"
+
+      - name: Package
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          # The disk image: the app and a link to Applications, to drag it there.
+          mkdir dmg
+          ditto Tabwise.app dmg/Tabwise.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Tabwise $VERSION" -srcfolder dmg -fs HFS+ -format UDZO -ov "Tabwise-$VERSION-macOS.dmg"
+          rm -rf dmg
+          codesign --force --sign "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN" "Tabwise-$VERSION-macOS.dmg"
+
+      # With a Developer ID and the notary secrets, Apple checks the build and the ticket is stapled to the .dmg and the
+      # app in the .zip, so macOS opens both without a warning, also offline.
+      - name: Notarize
+        if: env.SIGN_KIND == 'developer-id'
+        working-directory: ${{ runner.temp }}/dist
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$NOTARY_APPLE_ID" ] || [ -z "$NOTARY_PASSWORD" ] || [ -z "$NOTARY_TEAM_ID" ]; then
+            echo "::warning::Developer ID signed but not notarized: set APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_PASSWORD and APPLE_TEAM_ID."
+            exit 0
+          fi
+          xcrun notarytool submit "Tabwise-$VERSION-macOS.dmg" --apple-id "$NOTARY_APPLE_ID" --password "$NOTARY_PASSWORD" \
+            --team-id "$NOTARY_TEAM_ID" --wait --timeout 30m
+          xcrun stapler staple "Tabwise-$VERSION-macOS.dmg"
+          xcrun stapler staple Tabwise.app
+
+      - name: Zip and checksums
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          ditto -c -k --keepParent Tabwise.app "Tabwise-$VERSION-macOS.zip"
+          rm -rf Tabwise.app
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+      - name: Remove the signing keychain
+        if: always()
+        run: if [ -n "${SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$SIGN_KEYCHAIN" || true; fi
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: windows
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+
+      - name: Install
+        run: npm ci
+
+      # Builds the frontend (beforeBuildCommand) and the NSIS installer, with the release's version.
+      - name: Build the installer
+        run: npx tauri build --config "{\"version\":\"$VERSION\"}"
+
+      - name: Collect
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          SETUP="$(ls target/release/bundle/nsis/*-setup.exe | head -n 1)"
+          test -f "$SETUP"
+          cp "$SETUP" "$RUNNER_TEMP/dist/Tabwise-$VERSION-Windows-setup.exe"
+          ls -l "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [version, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        working-directory: dist
+        run: |
+          sha256sum Tabwise-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cat > notes.md <<NOTES
+          ## Download
+
+          - **Mac** (Apple silicon, macOS 15 or later): \`Tabwise-$VERSION-macOS.dmg\`. Open it and drag Tabwise to Applications.
+          - **Windows** (10 or 11): \`Tabwise-$VERSION-Windows-setup.exe\`. Needs Ollama or LM Studio with a model.
+
+          ## First launch
+
+          - **Mac:** unless the build is notarized, macOS says it cannot check Tabwise. Open **System Settings › Privacy & Security** and click **Open Anyway** next to Tabwise (or run \`xattr -dr com.apple.quarantine /Applications/Tabwise.app\`). Then allow Accessibility and Input Monitoring when Tabwise asks. Every release is signed the same way, so updates keep these permissions.
+          - **Windows:** the installer is not code-signed yet. When SmartScreen warns, click **More info › Run anyway**.
+
+          Checksums are in \`SHA256SUMS.txt\`.
+          NOTES
+          FLAGS=()
+          if [ "$PRERELEASE" = true ]; then FLAGS+=(--prerelease); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Tabwise $VERSION" \
+            --notes-file notes.md "${FLAGS[@]}" Tabwise-* SHA256SUMS.txt

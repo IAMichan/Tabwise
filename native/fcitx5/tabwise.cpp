@@ -466,7 +466,9 @@ private:
     void onKey(fcitx::KeyEvent &event) {
         using namespace fcitx;
         auto *ic = event.inputContext();
-        if (event.isRelease()) return;
+        // Shift, Ctrl, … on their own change nothing: Shift is pressed before Shift+Tab, and hiding the suggestion on it
+        // sent that Tab to the app.
+        if (event.isRelease() || event.key().isModifier() || event.key().sym() == FcitxKey_Caps_Lock) return;
         ++keySerial_;
         if (!usable(ic)) {
             hide(ic);
@@ -510,7 +512,8 @@ private:
             }
         }
 
-        if (shortcut) {
+        // A shortcut, or Escape with nothing on screen (it goes to the app): no new suggestion for it.
+        if (shortcut || key.sym() == FcitxKey_Escape) {
             hide(ic);
             timer_.reset();
             return;
@@ -524,7 +527,7 @@ private:
             buffer_ += '\n';
         } else if (unicode >= 0x20 && unicode != 0x7F) {
             appendUtf8(buffer_, unicode);
-        } else if (key.sym() != FcitxKey_Shift_L && key.sym() != FcitxKey_Shift_R && key.sym() != FcitxKey_Caps_Lock) {
+        } else {
             // Arrows, Home, Delete…: the cursor moved somewhere we cannot follow without surrounding text.
             bufferValid_ = hasSurrounding(ic);
             buffer_.clear();

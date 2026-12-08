@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(fcitx5-tabwise VERSION 0.3.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)  # fcitx5 5.1.x headers use std::span, std::ranges and std::source_location
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)

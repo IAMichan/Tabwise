@@ -1,7 +1,9 @@
 //! Updates from GitHub Releases (`tauri-plugin-updater`). A release build checks the `latest.json` the release
 //! workflow publishes, half a minute after start and then every six hours. A newer version shows in the tray menu as
-//! "Update to …"; clicking it downloads the installer, checks its signature against the key in `tauri.conf.json`, and
-//! runs it, which closes Tabwise and starts the new version. Nothing installs without that click.
+//! "Update to …". With "Install updates automatically" on (the default) it also installs by itself once nobody has
+//! touched the PC for two minutes, so the restart never lands in the middle of a sentence. Installing downloads the
+//! installer, checks its signature against the key in `tauri.conf.json`, and runs it, which closes Tabwise and starts
+//! the new version.
 //!
 //! Only builds from the release workflow check (`TABWISE_RELEASE` at compile time), so a build from source never
 //! replaces itself with a release.
@@ -13,10 +15,15 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::state::AppState;
 use crate::tray;
 
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long the PC has to be left alone before an update installs by itself.
+const QUIET: Duration = Duration::from_secs(2 * 60);
+/// How often a waiting update looks for that quiet moment.
+const LOOK: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct Updates {
@@ -57,13 +64,59 @@ async fn check(app: &AppHandle) {
     };
     match found {
         Ok(update) => {
+            let found = update.is_some();
             if let Ok(mut waiting) = updates.waiting.lock() {
                 *waiting = update;
             }
             tray::refresh(app);
+            if found {
+                install_when_quiet(app.clone());
+            }
         }
         Err(e) => log::warn!("Update check failed: {e}"),
     }
+}
+
+/// Installs the waiting update once the PC has been left alone for `QUIET`, while installing by itself is on. Stops
+/// when the update is gone (installed from the tray, or the setting turned off).
+fn install_when_quiet(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK).await;
+            let updates = app.state::<Updates>();
+            if updates.installing.load(Ordering::Relaxed) || updates.waiting_version().is_none() {
+                return;
+            }
+            if !app.state::<AppState>().settings().install_updates {
+                continue;
+            }
+            if idle().is_some_and(|idle| idle >= QUIET) {
+                install(&app);
+                return;
+            }
+        }
+    });
+}
+
+/// How long since the last key press or mouse move anywhere on the PC.
+#[cfg(windows)]
+fn idle() -> Option<Duration> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: `info` is a valid LASTINPUTINFO with its size set, as GetLastInputInfo requires.
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return None;
+    }
+    // SAFETY: GetTickCount has no preconditions. Both counters wrap after 49.7 days; the wrapping difference is right.
+    let now = unsafe { GetTickCount() };
+    Some(Duration::from_millis(u64::from(now.wrapping_sub(info.dwTime))))
+}
+
+/// Elsewhere (a build on a Mac for development) there is no quiet moment: updates wait for the tray.
+#[cfg(not(windows))]
+fn idle() -> Option<Duration> {
+    None
 }
 
 /// Downloads and runs the waiting update (the tray's "Update to …").

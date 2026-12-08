@@ -43,16 +43,24 @@ and is built and tested on Windows in CI. See [windows/README.md](windows/README
 
 Ready builds are on the [Releases](https://github.com/IAMichan/Tabwise/releases) page: a `.dmg` (and `.zip`) for Macs
 with Apple silicon and a Windows installer. No Xcode needed. The release notes say how to open a build the first time.
-Once installed, Tabwise updates itself: on the Mac through **Check for Updates…** in the menu bar menu (and a check
-once a day, with [Sparkle](https://sparkle-project.org)), on Windows through **Update to …** in the tray menu. Each
-update is checked against the key it was signed with before it installs.
 
-A new release: **Actions › Release › Run workflow** with the version (`0.2.0`, or `0.2.0-beta.1` for a pre-release),
-or push a tag `v0.2.0`. The workflow tests and builds both apps on GitHub, signs the Mac app, and publishes them with
-checksums (`.github/workflows/release.yml`). Release builds are signed with one stable self-signed identity (the
-secrets `MACOS_SIGNING_P12` and `MACOS_SIGNING_P12_PASSWORD`, made with `scripts/make-release-identity.sh --upload`),
-so updates keep the permissions you granted. With a Developer ID and notary secrets it is notarized instead; see the
-top of the workflow.
+Once installed, Tabwise keeps itself up to date: it checks every six hours, downloads a new version in the background
+and installs it when you have not used your computer for two minutes, then starts again. Updating needs no click and
+keeps your permissions. Want it right away? **Update to …** in the menu bar menu (Mac) or the tray menu (Windows). To
+choose for yourself, turn off **Install updates automatically** in Settings › General; new versions then wait in that
+menu. Each update is checked against the key it was signed with before it installs (Mac:
+[Sparkle](https://sparkle-project.org), Windows: Tauri's updater).
+
+Releases make themselves. Every pull request merged into `main` that changes the apps becomes a release: one patch up
+(0.2.0 › 0.2.1), or a minor or major step with the label `release: minor` or `release: major`; `release: skip` ships
+nothing, and changes to docs, scripts or `.github` never do. The workflow tests and builds both apps on GitHub, signs
+the Mac app, lists the merged pull requests in the notes and publishes everything with checksums
+(`.github/workflows/release.yml`). By hand: **Actions › Release › Run workflow**, with a version (`0.3.0-beta.1` for a
+pre-release) or empty for the next patch.
+
+Release builds are signed with one stable self-signed identity (the secrets `MACOS_SIGNING_P12` and
+`MACOS_SIGNING_P12_PASSWORD`, made with `scripts/make-release-identity.sh --upload`), so updates keep the permissions
+you granted. With a Developer ID and notary secrets it is notarized instead; see the top of the workflow.
 
 ## Requirements
 

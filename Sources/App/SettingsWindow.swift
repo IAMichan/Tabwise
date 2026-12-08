@@ -9,12 +9,16 @@ struct SettingsWindow: View {
     var body: some View {
         NavigationSplitView {
             List(AutocompleteSettingsTab.allCases, selection: Binding(get: { navigation.page }, set: { if let page = $0 { navigation.page = page } })) { page in
-                Label(page.title, systemImage: page.symbol).tag(page)
+                Label { Text(page.title) } icon: { SettingsIconTile(symbol: page.symbol, size: 22) }
+                    .tag(page)
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
             .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
         } detail: {
             Form {
+                Section { PageHeader(page: navigation.page) }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 AutocompleteSettingsSection(page: navigation.page)
             }
             .formStyle(.grouped)
@@ -65,5 +69,49 @@ private struct SidebarFooter: View {
         .padding(.horizontal, TabwiseTheme.Spacing.lg)
         .padding(.vertical, TabwiseTheme.Spacing.md)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A page's symbol on a graphite tile, as System Settings draws its panes: the same quiet tile for every page.
+struct SettingsIconTile: View {
+    let symbol: String
+    let size: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+            .fill(LinearGradient(colors: [Color(white: 0.46), Color(white: 0.30)], startPoint: .top, endPoint: .bottom))
+            .overlay(
+                RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+            )
+            .overlay(
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.5, weight: .semibold))
+                    .foregroundStyle(.white)
+            )
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The top of a page: its tile, its title and one line on what it is for.
+private struct PageHeader: View {
+    let page: AutocompleteSettingsTab
+
+    var body: some View {
+        HStack(spacing: TabwiseTheme.Spacing.lg) {
+            SettingsIconTile(symbol: page.symbol, size: 44)
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
+                Text(page.title).font(.title2.weight(.semibold))
+                Text(page.lead)
+                    .font(TabwiseTheme.TextStyle.detail)
+                    .foregroundStyle(TabwiseTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, TabwiseTheme.Spacing.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }

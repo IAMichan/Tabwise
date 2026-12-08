@@ -1,10 +1,15 @@
 # Builds Tabwise for macOS and Windows and publishes them as a GitHub Release: a .dmg and a .zip of Tabwise.app (Apple
 # silicon), the Windows installer (.exe), and SHA-256 checksums. Nothing is built on your own Mac.
 #
-# New release: Actions › Release › Run workflow, enter the version (0.2.0, or 0.2.0-beta.1 for a pre-release). The run
-# tags the commit it builds as v<version>. Pushing a tag v<version> yourself does the same.
-# Release from main as it is: when a workflow file on main changes while a run builds, GitHub refuses to let the
-# workflow's token publish the older commit (HTTP 403 in the publish job). Start a new run from main then.
+# Releases start by themselves: every pull request merged into main that changes the apps (not only docs, scripts or
+# .github) becomes a release, and the apps install it by themselves. The version goes up by one patch (0.2.0 › 0.2.1);
+# a pull request labelled "release: minor" or "release: major" bumps that part instead, and "release: skip" makes no
+# release. Pull requests merged while a release builds go out together in the next one. The release notes list the
+# pull requests since the previous release.
+# By hand: Actions › Release › Run workflow, with a version (0.3.0, or 0.3.0-beta.1 for a pre-release) or empty for the
+# next patch. Pushing a tag v<version> yourself does the same. The run tags the commit it builds as v<version>.
+# When a workflow file on main changes while a run builds, GitHub refuses to let the workflow's token publish the older
+# commit (HTTP 403 in the publish job). Run it again by hand from main then.
 #
 # macOS signing, best first, by the repository secrets that are set:
 #   MACOS_DEVELOPER_ID_P12 (+ _PASSWORD), with APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_PASSWORD (an app-specific password)
@@ -22,16 +27,19 @@
 #
 # The Windows installer is not code-signed yet: SmartScreen warns on the first launch ("More info" › "Run anyway").
 name: Release
-run-name: Tabwise ${{ inputs.version || github.ref_name }}
+run-name: ${{ github.ref_type == 'tag' && format('Tabwise {0}', github.ref_name) || github.event_name == 'push' && 'Release after a merge into main' || format('Tabwise {0}', inputs.version || 'next patch') }}
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    # A change to the docs, the scripts or the repository's own setup ships nothing new.
+    paths-ignore: ["**/*.md", "docs/**", "scripts/**", ".github/**", "LICENSE", ".editorconfig", ".gitattributes"]
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without the v, such as 0.2.0 or 0.2.0-beta.1"
-        required: true
+        description: "Version without the v, such as 0.3.0 or 0.3.0-beta.1; empty for the next patch"
+        required: false
 
 permissions:
   contents: read
@@ -43,11 +51,16 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
+      skip: ${{ steps.pick.outputs.skip }}
       version: ${{ steps.pick.outputs.version }}
       marketing: ${{ steps.pick.outputs.marketing }}
       tag: ${{ steps.pick.outputs.tag }}
       prerelease: ${{ steps.pick.outputs.prerelease }}
+      changes: ${{ steps.pick.outputs.changes }}
     steps:
       - name: Pick the version
         id: pick
@@ -55,28 +68,66 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = push ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="${INPUT_VERSION#v}"; fi
+          R="$GITHUB_REPOSITORY"
+          # The newest release that is not a pre-release: the base for the next version and for "what changed".
+          PREVIOUS="$(gh release list --repo "$R" --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          next() {
+            local base="${PREVIOUS#v}"; base="${base:-0.0.0}"
+            IFS=. read -r MAJOR MINOR PATCH <<< "$base"
+            case "$1" in
+              major) echo "$((MAJOR + 1)).0.0" ;;
+              minor) echo "$MAJOR.$((MINOR + 1)).0" ;;
+              *) echo "$MAJOR.$MINOR.$((PATCH + 1))" ;;
+            esac
+          }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            # A merged pull request: its labels say how big a step this is, or that it ships nothing.
+            LABELS="$(gh api "repos/$R/commits/$GITHUB_SHA/pulls" --jq '.[0].labels[]?.name' 2>/dev/null || true)"
+            if printf '%s\n' "$LABELS" | grep -qx 'release: skip'; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "The pull request is labelled \"release: skip\": no release."
+              exit 0
+            elif printf '%s\n' "$LABELS" | grep -qx 'release: major'; then VERSION="$(next major)"
+            elif printf '%s\n' "$LABELS" | grep -qx 'release: minor'; then VERSION="$(next minor)"
+            else VERSION="$(next patch)"
+            fi
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            VERSION="$(next patch)"
+          fi
           if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
             echo "::error::\"$VERSION\" is not a version like 0.2.0 or 0.2.0-beta.1."
             exit 1
           fi
           TAG="v$VERSION"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$R" >/dev/null 2>&1; then
             echo "::error::Release $TAG already exists."
             exit 1
+          fi
+          # What changed since the previous release: the merged pull requests' titles (squash merges, one commit each).
+          CHANGES=""
+          if [ -n "$PREVIOUS" ]; then
+            CHANGES="$(gh api "repos/$R/compare/$PREVIOUS...$GITHUB_SHA" --jq '.commits[].commit.message | split("\n")[0]' 2>/dev/null \
+              | grep -v '^Merge ' | tac | head -n 30 | base64 -w0 || true)"
           fi
           # macOS shows only numbers as the version (CFBundleShortVersionString): 0.2.0-beta.1 is 0.2.0 there.
           case "$VERSION" in *-*) PRERELEASE=true ;; *) PRERELEASE=false ;; esac
           {
+            echo "skip=false"
             echo "version=$VERSION"
             echo "marketing=${VERSION%%-*}"
             echo "tag=$TAG"
             echo "prerelease=$PRERELEASE"
+            echo "changes=$CHANGES"
           } >> "$GITHUB_OUTPUT"
-          echo "Releasing $TAG."
+          echo "Releasing $TAG (previous: ${PREVIOUS:-none})."
 
   macos:
     needs: version
+    if: needs.version.outputs.skip != 'true'
     # The image with Xcode 27: the project is made for it (project.yml, xcodeVersion).
     runs-on: xcode-27
     timeout-minutes: 90
@@ -211,7 +262,13 @@ jobs:
         env:
           SOURCE: ${{ github.workspace }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          CHANGES: ${{ needs.version.outputs.changes }}
         run: |
+          # What changed, for Sparkle's window when someone checks by hand: the merged pull requests.
+          NOTES_HTML="<p>Tabwise $VERSION is available. See the release on GitHub for what changed.</p>"
+          if [ -n "$CHANGES" ]; then
+            NOTES_HTML="<ul>$(printf '%s' "$CHANGES" | base64 -d | python3 -c 'import html, sys; print("".join("<li>%s</li>" % html.escape(l.strip()) for l in sys.stdin if l.strip()))')</ul>"
+          fi
           mkdir zip
           mv Tabwise.app zip/
           cp "$SOURCE/LICENSE" zip/LICENSE.txt
@@ -244,7 +301,7 @@ jobs:
                 <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
                 <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
                 <sparkle:fullReleaseNotesLink>https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION</sparkle:fullReleaseNotesLink>
-                <description><![CDATA[<p>Tabwise $VERSION is available. See the release on GitHub for what changed.</p>]]></description>
+                <description><![CDATA[$NOTES_HTML]]></description>
                 <enclosure url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Tabwise-$VERSION-macOS.zip"
                   type="application/octet-stream" $SIGNATURE />
               </item>
@@ -266,6 +323,7 @@ jobs:
 
   windows:
     needs: version
+    if: needs.version.outputs.skip != 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -336,6 +394,7 @@ jobs:
 
   publish:
     needs: [version, macos, windows]
+    if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -343,6 +402,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      CHANGES: ${{ needs.version.outputs.changes }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v8
@@ -355,7 +415,11 @@ jobs:
         run: |
           sha256sum Tabwise-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          cat > notes.md <<NOTES
+          : > notes.md
+          if [ -n "$CHANGES" ]; then
+            { echo "## What changed"; echo; printf '%s' "$CHANGES" | base64 -d | sed '/^$/d; s/^/- /'; echo; } >> notes.md
+          fi
+          cat >> notes.md <<NOTES
           ## Download
 
           - **Mac** (Apple silicon, macOS 15 or later): \`Tabwise-$VERSION-macOS.dmg\`. Open it and drag Tabwise to Applications.
@@ -366,7 +430,7 @@ jobs:
           - **Mac:** unless the build is notarized, macOS says it cannot check Tabwise. Open **System Settings › Privacy & Security** and click **Open Anyway** next to Tabwise (or run \`xattr -dr com.apple.quarantine /Applications/Tabwise.app\`). Then allow Accessibility and Input Monitoring when Tabwise asks. Every release is signed the same way, so updates keep these permissions.
           - **Windows:** the installer is not code-signed yet. When SmartScreen warns, click **More info › Run anyway**.
 
-          Tabwise updates itself from here on: the Mac app with **Check for Updates…** in its menu (and once a day by itself), Windows with **Update to …** in the tray menu.
+          Already have Tabwise? Nothing to download: from 0.3.0 on it installs this version by itself when you have not used your computer for two minutes. Right away, or on 0.2.x: **Update to …** in the menu bar or tray menu.
 
           Checksums are in \`SHA256SUMS.txt\`.
           NOTES

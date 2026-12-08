@@ -46,7 +46,7 @@
         <div class="group-rows">
           {#each PARTS as p (p)}
             <button class="navrow" class:on={part === p} aria-current={part === p ? "page" : undefined} onclick={() => (part = p)}>
-              <span class="mark"><Ico name={ICONS[p]} size={15} /></span>
+              <span class="mark tile small"><Ico name={ICONS[p]} size={12} /></span>
               <span class="label"><span>{title(p)}</span></span>
             </button>
           {/each}
@@ -63,12 +63,27 @@
     <div class="main-col">
       <div class="pane">
         <div class="page">
-          <header class="intro">
-            <h2>{title(part)}</h2>
-            <p class="lead">{lead(part)}</p>
+          <header class="intro page-head">
+            <span class="tile" aria-hidden="true"><Ico name={ICONS[part]} size={20} /></span>
+            <div class="page-title">
+              <h2>{title(part)}</h2>
+              <p class="lead">{lead(part)}</p>
+            </div>
           </header>
           {#key part}<Autocomplete {part} />{/key}
-          {#if part === "general" && appState.info}<p class="faint note version">Tabwise {appState.info.version}</p>{/if}
+          {#if part === "general" && appState.info}
+            <h3>{tr("Updates", "Updates")}</h3>
+            <div class="group">
+              <label class="row">
+                <span>
+                  {tr("Updates automatisch installeren", "Install updates automatically")}<br />
+                  <small class="faint">{tr("Nieuwe versies worden geïnstalleerd als je je pc twee minuten niet gebruikt; Tabwise start vanzelf opnieuw. Uit: ze wachten in het menu van het systeemvak.", "New versions install when you have not used your PC for two minutes; Tabwise restarts by itself. Off: they wait in the tray menu.")}</small>
+                </span>
+                <input type="checkbox" role="switch" checked={appState.settings.installUpdates} onchange={(e) => appState.saveSettings({ installUpdates: e.currentTarget.checked })} />
+              </label>
+              <div class="row"><span>{tr("Versie", "Version")}</span><span class="faint">{appState.info.version}</span></div>
+            </div>
+          {/if}
         </div>
       </div>
     </div>
@@ -83,7 +98,6 @@
   .settings-head { padding-left: var(--space-12); }
   .settings-head strong { font: var(--text-emphasis); }
   .language { display: flex; flex-direction: column; gap: var(--space-4); margin-top: auto; }
-  .version { margin-top: var(--space-24); }
   @media (max-width: 640px) {
     .settings { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   }

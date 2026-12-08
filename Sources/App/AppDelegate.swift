@@ -30,12 +30,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Menu bar
 
+    /// The icon's mark in the menu bar: the Tab arrow (→|), its shaft fading in from the left like suggestion text. A
+    /// template, so macOS draws it in the menu bar's own color, light or dark.
+    private static func menuBarImage() -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            let mid: CGFloat = 9
+            let shaft = NSBezierPath(roundedRect: NSRect(x: 1, y: mid - 1, width: 11.5, height: 2), xRadius: 1, yRadius: 1)
+            NSGraphicsContext.saveGraphicsState()
+            shaft.addClip()
+            NSGradient(starting: NSColor.black.withAlphaComponent(0.3), ending: .black)?.draw(in: shaft.bounds, angle: 0)
+            NSGraphicsContext.restoreGraphicsState()
+            let arrow = NSBezierPath()
+            arrow.move(to: NSPoint(x: 8.5, y: mid + 4))
+            arrow.line(to: NSPoint(x: 12.5, y: mid))
+            arrow.line(to: NSPoint(x: 8.5, y: mid - 4))
+            arrow.move(to: NSPoint(x: 15.5, y: mid + 5))
+            arrow.line(to: NSPoint(x: 15.5, y: mid - 5))
+            arrow.lineWidth = 2
+            arrow.lineCapStyle = .round
+            arrow.lineJoinStyle = .round
+            NSColor.black.setStroke()
+            arrow.stroke()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = tr("app.name")
+        return image
+    }
+
     private func makeStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            let image = NSImage(systemSymbolName: "text.cursor", accessibilityDescription: tr("app.name"))
-            image?.isTemplate = true
-            button.image = image
+            button.image = Self.menuBarImage()
         }
         let menu = NSMenu()
         menu.delegate = self

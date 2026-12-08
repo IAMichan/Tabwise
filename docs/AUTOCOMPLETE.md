@@ -83,3 +83,24 @@ In **Automatic** mode, the app selects a model in this order:
 
 1. **An existing GGUF model already on your Mac.** `CompletionModelLocator` scans `~/Library/Application Support`, `~/Library/Caches`, LM Studio's models folder, and Hugging Face / `llama.cpp` caches (skipping vision projectors, embedding models, and files under 50 MB) without copying or modifying the file.
 2. **A GGUF model downloaded in Settings.** Under **Settings › General › Download GGUF models**, you can download recommended base models or the Gemma 4 E2B/E4B instruct (chat) models with live progress, or paste any Hugging Face `.gguf` URL.
+
+## Windows
+
+The Windows app in [`windows/`](../windows/README.md) is Nook's Tauri port of Autocomplete Anywhere as a tray app of its
+own. It has been compiled and unit-tested on Windows in CI, but not yet tried on a real Windows PC.
+
+- **Logic:** the platform-free parts live in `windows/core/src/autocomplete/` with unit tests: `suggestion`, `prompt`,
+  `privacy`, `prefs` (per-app and per-site rules; terminals, code editors and password managers are off by default),
+  `stats` (counts only), `session`, `emoji`, `spelling` and `learning` (writing samples sealed with a key in the Windows
+  Credential Manager).
+- **Model:** no `llama.cpp`. Suggestions come from a local server: Ollama (`/api/generate` with `raw: true`, greedy, a
+  small `num_predict`, `keep_alive`, streamed and cancelled by the next key) or LM Studio (`/v1/completions`). The
+  server, the model and both addresses are set in Settings; **Automatic** tries Ollama first, then LM Studio. When the
+  server returns `logprobs`, the Mac's certainty thresholds apply (`ConfidenceGate`). Nothing goes to a remote service.
+- **Platform:** a low-level keyboard hook (`WH_KEYBOARD_LL`, plus `WH_MOUSE_LL` for clicks) swallows only the accept
+  keys, Escape and the picker's keys while something is on screen. The focused field is read with UI Automation;
+  password fields, apps with more rights and the secure desktop are skipped. Accepted text is typed with `SendInput`
+  (`KEYEVENTF_UNICODE`), never through the clipboard. The ghost text and the emoji card are a transparent,
+  click-through, topmost window excluded from capture.
+- **Not on Windows:** text on screen as context, typo fixes, word alternatives, behavior on battery, token healing and
+  writing ahead, and Nook's own parts (its composers, its memory as context, the external brain).

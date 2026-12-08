@@ -21,6 +21,12 @@ app without the rest of Nook. Nook keeps its own copy.
 
 See [docs/AUTOCOMPLETE.md](docs/AUTOCOMPLETE.md) for how it works.
 
+## Windows
+
+[`windows/`](windows/README.md) holds the Windows version: a tray app built with Tauri 2, Rust and Svelte, taken from
+Nook's Windows app with its history. It uses a model served by Ollama or LM Studio on your PC instead of `llama.cpp`,
+and is built and tested on Windows in CI. See [windows/README.md](windows/README.md) to build, run and test it.
+
 ## Requirements
 
 - macOS 15 or later, Apple silicon recommended.
@@ -71,6 +77,7 @@ or open a window.
 | `Sources/Settings` | The Settings pages. |
 | `Sources/Support` | Texts in five languages (en, nl, de, fr, es), theme and settings components, permissions, storage. |
 | `Tests` | Unit tests for the engine and the texts. |
+| `windows` | The Windows app (Tauri 2): see [windows/README.md](windows/README.md). |
 
 ## License
 

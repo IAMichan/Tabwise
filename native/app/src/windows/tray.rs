@@ -26,6 +26,8 @@ struct State {
     app_off: CheckMenuItem,
     app: String,
     models: Vec<(String, CheckMenuItem)>,
+    /// "Fewer / normal / more suggestions": eagerness presets.
+    amounts: Vec<(f64, CheckMenuItem)>,
     autostart: CheckMenuItem,
     settings: MenuItem,
     log: MenuItem,
@@ -72,6 +74,13 @@ impl Tray {
             model_menu.append(&item).map_err(|e| e.to_string())?;
             models.push((m.id.to_string(), item));
         }
+        let amount_menu = Submenu::new("Hoeveel suggesties", true);
+        let mut amounts = Vec::new();
+        for (label, value) in [("Minder, alleen hele zekere", 0.1), ("Normaal", 0.3), ("Meer, ook gokken", 0.6)] {
+            let item = CheckMenuItem::new(label, true, (config.eagerness - value).abs() < 0.05, None);
+            amount_menu.append(&item).map_err(|e| e.to_string())?;
+            amounts.push((value, item));
+        }
         let autostart = CheckMenuItem::new("Starten bij aanmelden", true, autostart::enabled(), None);
         let settings = MenuItem::new("Instellingen…", true, None);
         let log = MenuItem::new("Logboek", true, None);
@@ -83,6 +92,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &enabled,
             &app_off,
+            &amount_menu,
             &model_menu,
             &PredefinedMenuItem::separator(),
             &settings,
@@ -112,6 +122,7 @@ impl Tray {
                 app_off,
                 app: String::new(),
                 models,
+                amounts,
                 autostart,
                 settings,
                 log,
@@ -165,6 +176,12 @@ impl State {
                     c.disabled_apps.push(app);
                 }
             });
+        } else if let Some((value, _)) = self.amounts.iter().find(|(_, item)| item.id() == id) {
+            let value = *value;
+            for (v, item) in &self.amounts {
+                item.set_checked(*v == value);
+            }
+            self.engine.update_config(|c| c.eagerness = value);
         } else if id == self.autostart.id() {
             autostart::set(self.autostart.is_checked());
         } else if id == self.settings.id() {

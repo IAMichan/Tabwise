@@ -1,0 +1,187 @@
+//! The tray icon and its menu: on/off, the model, off in the current app, settings, start with Windows, quit.
+//! Menu events and status changes are picked up by a timer on the UI thread (the menu items live there).
+
+use std::cell::RefCell;
+use std::sync::mpsc::Sender;
+use std::sync::Mutex;
+
+use tabwise_engine::models::CATALOG;
+use tabwise_engine::{log, Engine};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use windows::Win32::UI::WindowsAndMessaging::{PostQuitMessage, SetTimer};
+
+use super::{autostart, Event};
+
+/// The program that last had the focus in a field (set by the controller), for "Off in …".
+pub static LAST_APP: Mutex<String> = Mutex::new(String::new());
+static STATUS: Mutex<Option<String>> = Mutex::new(None);
+
+struct State {
+    engine: Engine,
+    events: Sender<Event>,
+    tray: TrayIcon,
+    status: MenuItem,
+    enabled: CheckMenuItem,
+    app_off: CheckMenuItem,
+    app: String,
+    models: Vec<(String, CheckMenuItem)>,
+    autostart: CheckMenuItem,
+    settings: MenuItem,
+    log: MenuItem,
+    restart: MenuItem,
+    quit: MenuItem,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+pub struct Tray;
+
+fn icon() -> Option<Icon> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../../assets/icon64.png").as_slice()));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buffer[..info.buffer_size()].to_vec(),
+        png::ColorType::Rgb => buffer[..info.buffer_size()].chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        _ => return None,
+    };
+    Icon::from_rgba(rgba, info.width, info.height).ok()
+}
+
+fn open_in_notepad(path: &std::path::Path) {
+    let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+}
+
+impl Tray {
+    pub fn new(engine: Engine, events: Sender<Event>) -> Result<Self, String> {
+        let config = engine.config();
+        let status = MenuItem::new(engine.status().text(), false, None);
+        let enabled = CheckMenuItem::new("Suggesties aan", true, config.enabled, None);
+        let app_off = CheckMenuItem::new("Uit in deze app", false, false, None);
+        let model_menu = Submenu::new("Model", true);
+        let mut models = Vec::new();
+        let auto = CheckMenuItem::new("Automatisch", true, config.model.eq_ignore_ascii_case("auto"), None);
+        model_menu.append(&auto).map_err(|e| e.to_string())?;
+        models.push(("auto".to_string(), auto));
+        for m in CATALOG {
+            let item = CheckMenuItem::new(format!("{} · {} MB", m.name, m.size_mb), true, config.model.eq_ignore_ascii_case(m.id), None);
+            model_menu.append(&item).map_err(|e| e.to_string())?;
+            models.push((m.id.to_string(), item));
+        }
+        let autostart = CheckMenuItem::new("Starten bij aanmelden", true, autostart::enabled(), None);
+        let settings = MenuItem::new("Instellingen…", true, None);
+        let log = MenuItem::new("Logboek", true, None);
+        let restart = MenuItem::new("Model opnieuw laden", true, None);
+        let quit = MenuItem::new("Afsluiten", true, None);
+        let menu = Menu::new();
+        menu.append_items(&[
+            &status,
+            &PredefinedMenuItem::separator(),
+            &enabled,
+            &app_off,
+            &model_menu,
+            &PredefinedMenuItem::separator(),
+            &settings,
+            &autostart,
+            &restart,
+            &log,
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ])
+        .map_err(|e| e.to_string())?;
+        let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(format!("Tabwise · {}", engine.status().text()));
+        if let Some(icon) = icon() {
+            builder = builder.with_icon(icon);
+        }
+        let tray = builder.build().map_err(|e| e.to_string())?;
+        engine.on_status(|status| {
+            log!("status: {}", status.text());
+            *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(status.text());
+        });
+        STATE.with(|cell| {
+            *cell.borrow_mut() = Some(State {
+                engine,
+                events,
+                tray,
+                status,
+                enabled,
+                app_off,
+                app: String::new(),
+                models,
+                autostart,
+                settings,
+                log,
+                restart,
+                quit,
+            })
+        });
+        unsafe {
+            SetTimer(None, 0, 200, Some(tick));
+        }
+        Ok(Tray)
+    }
+}
+
+unsafe extern "system" fn tick(_: windows::Win32::Foundation::HWND, _: u32, _: usize, _: u32) {
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.update();
+        }
+    });
+}
+
+impl State {
+    fn update(&mut self) {
+        if let Some(text) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.status.set_text(&text);
+            let _ = self.tray.set_tooltip(Some(format!("Tabwise · {text}")));
+        }
+        let app = LAST_APP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if app != self.app {
+            self.app = app;
+            let config = self.engine.config();
+            self.app_off.set_enabled(!self.app.is_empty());
+            self.app_off.set_text(if self.app.is_empty() { "Uit in deze app".to_string() } else { format!("Uit in {}", self.app) });
+            self.app_off.set_checked(config.app_disabled(&self.app));
+        }
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            self.handle(event.id());
+        }
+    }
+
+    fn handle(&mut self, id: &tray_icon::menu::MenuId) {
+        if id == self.enabled.id() {
+            let on = self.enabled.is_checked();
+            self.engine.update_config(|c| c.enabled = on);
+        } else if id == self.app_off.id() {
+            let (app, off) = (self.app.clone(), self.app_off.is_checked());
+            self.engine.update_config(|c| {
+                c.disabled_apps.retain(|a| !a.eq_ignore_ascii_case(&app));
+                if off {
+                    c.disabled_apps.push(app);
+                }
+            });
+        } else if id == self.autostart.id() {
+            autostart::set(self.autostart.is_checked());
+        } else if id == self.settings.id() {
+            open_in_notepad(&self.engine.config_path());
+        } else if id == self.log.id() {
+            open_in_notepad(&tabwise_engine::paths::log_file());
+        } else if id == self.restart.id() {
+            self.engine.restart();
+        } else if id == self.quit.id() {
+            unsafe { PostQuitMessage(0) };
+        } else if let Some((model, _)) = self.models.iter().find(|(_, item)| item.id() == id) {
+            let model = model.clone();
+            for (m, item) in &self.models {
+                item.set_checked(*m == model);
+            }
+            self.engine.update_config(|c| c.model = model);
+        }
+        let _ = self.events.send(Event::Settings);
+    }
+}

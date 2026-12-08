@@ -1,0 +1,345 @@
+//! The controller: after a key it reads the field, keeps a suggestion that the user is typing along with (no model
+//! call at all), or asks the worker for a new one. Accepting checks the field first (so a suggestion is never typed in
+//! the wrong place), types the words with `SendInput` and moves the ghost along at once.
+//!
+//! When the accept key cannot be used (the field changed, the app lags), the key goes on to the app as if Tabwise were
+//! not there: Tab still indents, moves focus, and so on.
+
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use tabwise_engine::suggest::{AcceptOptions, CompletionSuggestion};
+use tabwise_engine::{log, Engine};
+
+use super::field::{self, Read};
+use super::overlay::{self, Ghost};
+use super::{hook, Event};
+
+struct Shown {
+    suggestion: CompletionSuggestion,
+    /// The text before the cursor that the suggestion goes on from.
+    before: String,
+    read: Read,
+}
+
+struct Job {
+    generation: u64,
+    read: Read,
+    continuing: bool,
+}
+
+fn ghost(shown: &Shown, read: &Read) -> Option<Ghost> {
+    let caret = read.caret?;
+    Some(Ghost {
+        text: shown.suggestion.remaining().to_string(),
+        caret,
+        font: read.font.clone(),
+        right_edge: read.bounds.map(|b| b.x + b.width),
+    })
+}
+
+fn worker(engine: Engine, jobs: Receiver<Job>, results: Sender<Event>) {
+    while let Ok(mut job) = jobs.recv() {
+        // Only the newest request counts.
+        while let Ok(newer) = jobs.try_recv() {
+            job = newer;
+        }
+        let text = engine.suggest(&job.read.field, job.continuing);
+        let _ = results.send(Event::Result { generation: job.generation, read: Box::new(job.read), text });
+    }
+}
+
+pub fn start(engine: Engine, events: Receiver<Event>, results: Sender<Event>) {
+    let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
+    let worker_engine = engine.clone();
+    std::thread::Builder::new().name("tabwise-model".into()).spawn(move || worker(worker_engine, job_rx, results)).ok();
+    std::thread::Builder::new()
+        .name("tabwise-controller".into())
+        .spawn(move || {
+            field::com();
+            Controller {
+                engine,
+                jobs: job_tx,
+                shown: None,
+                generation: 0,
+                due: None,
+                continuing: false,
+                retries: 0,
+                last_before: None,
+                key_before: None,
+            }
+            .run(events)
+        })
+        .ok();
+}
+
+/// How the field relates to the suggestion on screen.
+enum Fit {
+    /// Exactly where the suggestion starts.
+    Same,
+    /// The user typed what the suggestion says; it is shorter now.
+    TypedAlong,
+    /// The app has not shown the newest characters yet.
+    Behind,
+    No,
+}
+
+fn fit(shown: &mut Shown, before: &str) -> Fit {
+    if before == shown.before {
+        return Fit::Same;
+    }
+    if before.len() < shown.before.len() && shown.before.starts_with(before) {
+        return Fit::Behind;
+    }
+    if let Some(typed) = before.strip_prefix(shown.before.as_str()) {
+        if shown.suggestion.consume(typed) && !shown.suggestion.is_empty() {
+            shown.before = before.to_string();
+            return Fit::TypedAlong;
+        }
+    }
+    Fit::No
+}
+
+struct Controller {
+    engine: Engine,
+    jobs: Sender<Job>,
+    shown: Option<Shown>,
+    generation: u64,
+    /// When to read the field.
+    due: Option<Instant>,
+    continuing: bool,
+    /// Reads again while the app has not caught up with a key yet.
+    retries: u8,
+    /// The text before the cursor at the last read, and at the last key.
+    last_before: Option<String>,
+    key_before: Option<String>,
+}
+
+impl Controller {
+    fn delay(&self) -> Duration {
+        Duration::from_millis(self.engine.config().delay_ms)
+    }
+
+    fn hide(&mut self) {
+        hook::arm(false);
+        overlay::show(None);
+    }
+
+    fn clear(&mut self) {
+        self.shown = None;
+        self.hide();
+        self.engine.cancel();
+        self.generation += 1;
+    }
+
+    fn read_soon(&mut self, after: Duration) {
+        self.due = Some(Instant::now() + after);
+    }
+
+    fn run(mut self, events: Receiver<Event>) {
+        let mut last_refresh = Instant::now();
+        loop {
+            let timeout = match self.due {
+                Some(due) => due.saturating_duration_since(Instant::now()),
+                None => Duration::from_millis(1000),
+            };
+            match events.recv_timeout(timeout) {
+                Ok(Event::Key) => {
+                    self.continuing = false;
+                    self.retries = 0;
+                    self.key_before = self.last_before.clone();
+                    // A request for the text before this key is no use any more.
+                    self.engine.cancel();
+                    self.generation += 1;
+                    self.read_soon(self.delay());
+                }
+                Ok(Event::Shortcut) | Ok(Event::Click) | Ok(Event::Escape) => {
+                    self.due = None;
+                    self.last_before = None;
+                    self.clear();
+                }
+                Ok(Event::AcceptWord) => self.accept(false),
+                Ok(Event::AcceptAll) => self.accept(true),
+                Ok(Event::Result { generation, read, text }) => {
+                    if generation != self.generation || self.due.is_some() {
+                        log!("result dropped (newer key: gen {generation} vs {}, due {})", self.generation, self.due.is_some());
+                        continue;
+                    }
+                    log!(
+                        "result for {}: {} chars, caret {:?}, font {:?}",
+                        read.field.app,
+                        text.as_deref().map(str::len).unwrap_or(0),
+                        read.caret.map(|c| (c.x as i32, c.y as i32, c.height as i32)),
+                        read.font.as_ref().map(|f| f.pixels as i32)
+                    );
+                    if let Some(text) = text {
+                        let shown = Shown { suggestion: CompletionSuggestion::new(text), before: read.field.before.clone(), read: *read };
+                        if let Some(g) = ghost(&shown, &shown.read) {
+                            overlay::show(Some(g));
+                            hook::arm(true);
+                            self.shown = Some(shown);
+                        }
+                    }
+                }
+                Ok(Event::Settings) => {
+                    let config = self.engine.config();
+                    hook::set_keys(&config.accept_word, &config.accept_all);
+                    if !config.enabled {
+                        self.clear();
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            if self.due.is_some_and(|d| Instant::now() >= d) {
+                self.due = None;
+                self.on_read();
+            }
+            if last_refresh.elapsed() > Duration::from_secs(1) {
+                last_refresh = Instant::now();
+                let before = self.engine.config();
+                self.engine.refresh_config();
+                let after = self.engine.config();
+                if before.accept_word != after.accept_word || before.accept_all != after.accept_all {
+                    hook::set_keys(&after.accept_word, &after.accept_all);
+                }
+            }
+        }
+    }
+
+    fn on_read(&mut self) {
+        let read = match field::read() {
+            Ok(read) => read,
+            Err(skip) => {
+                log!("read: skipped ({skip:?})");
+                self.shown = None;
+                self.last_before = None;
+                self.hide();
+                return;
+            }
+        };
+        *super::tray::LAST_APP.lock().unwrap_or_else(|e| e.into_inner()) = read.field.app.clone();
+        // Chromium, Electron and Office update what UI Automation sees a little after the key: still the text from
+        // before the key means the app has not caught up yet, so look again shortly.
+        if self.retries < 3 && self.key_before.as_deref() == Some(read.field.before.as_str()) {
+            self.retries += 1;
+            self.read_soon(Duration::from_millis(20));
+            return;
+        }
+        self.last_before = Some(read.field.before.clone());
+        if let Some(mut shown) = self.shown.take() {
+            match fit(&mut shown, &read.field.before) {
+                Fit::Behind if self.retries < 4 => {
+                    self.retries += 1;
+                    self.shown = Some(shown);
+                    self.read_soon(Duration::from_millis(25));
+                    return;
+                }
+                Fit::Same | Fit::TypedAlong => {
+                    if let Some(g) = ghost(&shown, &read) {
+                        overlay::show(Some(g));
+                        hook::arm(true);
+                        shown.read = read;
+                        self.shown = Some(shown);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.hide();
+        if self.engine.wants(&read.field) && read.caret.is_some() {
+            self.request(read);
+        }
+    }
+
+    fn request(&mut self, read: Read) {
+        self.engine.cancel();
+        self.generation += 1;
+        let _ = self.jobs.send(Job { generation: self.generation, read, continuing: self.continuing });
+    }
+
+    /// The accept key could not be used: give it to the app after all.
+    fn pass_key_on(&mut self, all: bool) {
+        let config = self.engine.config();
+        let chord = hook::parse_chord(if all { &config.accept_all } else { &config.accept_word });
+        // Shift and the other modifiers are still held by the user; only the key itself is sent again.
+        let _ = field::send_key((chord & 0xFFFF) as u16);
+        self.clear();
+        self.read_soon(Duration::from_millis(40));
+    }
+
+    fn accept(&mut self, all: bool) {
+        let Some(mut shown) = self.shown.take() else {
+            self.pass_key_on(all);
+            return;
+        };
+        // Check the field first: never type a suggestion that no longer fits where the cursor is.
+        if let Ok(read) = field::read() {
+            match fit(&mut shown, &read.field.before) {
+                Fit::Same | Fit::TypedAlong | Fit::Behind => {}
+                Fit::No => {
+                    log!("accept: the field changed, the key goes to the app");
+                    self.pass_key_on(all);
+                    return;
+                }
+            }
+        }
+        let options = AcceptOptions { trailing_space: false, attached_punctuation: true };
+        let chunk = if all { shown.suggestion.accept_all() } else { shown.suggestion.accept_next_chunk(options) };
+        if chunk.is_empty() {
+            self.pass_key_on(all);
+            return;
+        }
+        if let Err(e) = field::type_text(&chunk) {
+            log!("{e}");
+            self.hide();
+            return;
+        }
+        shown.before.push_str(&chunk);
+        self.last_before = Some(shown.before.clone());
+        self.key_before = None;
+        self.retries = 0;
+        if shown.suggestion.is_empty() {
+            // Taken whole: the next words come as soon as the app shows these.
+            self.continuing = true;
+            self.hide();
+            self.read_soon(Duration::from_millis(30));
+            return;
+        }
+        // Move the ghost along right away; the field is read again to place it exactly.
+        if let Some(mut caret) = shown.read.caret {
+            caret.x += overlay::text_width(&chunk, shown.read.font.as_ref(), caret.height);
+            let mut read = shown.read.clone();
+            read.caret = Some(caret);
+            if let Some(g) = ghost(&shown, &read) {
+                overlay::show(Some(g));
+            }
+            shown.read = read;
+        }
+        hook::arm(true);
+        self.shown = Some(shown);
+        self.read_soon(Duration::from_millis(40));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(before: &str, text: &str) -> Shown {
+        Shown { suggestion: CompletionSuggestion::new(text), before: before.into(), read: Read::default() }
+    }
+
+    #[test]
+    fn fits() {
+        let mut s = shown("Hallo Piet, ik", " kom morgen");
+        assert!(matches!(fit(&mut s, "Hallo Piet, ik"), Fit::Same));
+        assert!(matches!(fit(&mut s, "Hallo Piet, i"), Fit::Behind));
+        assert!(matches!(fit(&mut s, "Hallo Piet, ik k"), Fit::TypedAlong));
+        assert_eq!(s.suggestion.remaining(), "om morgen");
+        assert_eq!(s.before, "Hallo Piet, ik k");
+        assert!(matches!(fit(&mut s, "Hallo Piet, ik kx"), Fit::No));
+        assert!(matches!(fit(&mut s, "Iets anders"), Fit::No));
+    }
+}

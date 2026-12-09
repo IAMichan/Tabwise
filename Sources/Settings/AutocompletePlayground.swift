@@ -70,8 +70,121 @@ struct AutocompletePlaygroundSection: View {
                     }
                 }
             }
+
+            CompletionMeasureSection()
         }
         .onDisappear { playground.dismiss() }
+    }
+}
+
+/// Settings › Playground › Measure suggestions: runs `AutocompleteController.evaluate` on the user's recorded writing and
+/// shows the numbers of the last run, with the change since the run before it on the same cases.
+private struct CompletionMeasureSection: View {
+    @ObservedObject private var store = AutocompleteStore.shared
+    @StateObject private var measuring = CompletionMeasuring()
+
+    var body: some View {
+        Section {
+            HStack(spacing: TabwiseTheme.Spacing.md) {
+                if let progress = measuring.progress {
+                    ProgressView(value: Double(progress.done), total: Double(max(progress.all, 1)))
+                        .frame(maxWidth: 160)
+                    Text(tr("autocomplete.measure.progress", progress.done, progress.all))
+                        .font(TabwiseTheme.TextStyle.detail)
+                        .foregroundStyle(TabwiseTheme.textSecondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Button(tr("autocomplete.measure.cancel")) { measuring.cancel() }
+                } else {
+                    if let problem = measuring.problem {
+                        Text(problem)
+                            .font(TabwiseTheme.TextStyle.detail)
+                            .foregroundStyle(TabwiseTheme.textSecondary)
+                    }
+                    Spacer()
+                    SettingsInfoButton(text: tr("autocomplete.measure.detail"))
+                    Button(tr("autocomplete.measure.run")) { measuring.start() }
+                }
+            }
+            if let last = store.evaluations.last {
+                let previous = store.evaluations.dropLast().last { $0.comparable(to: last) }
+                Text(tr("autocomplete.measure.last", last.date.formatted(date: .abbreviated, time: .shortened), last.model, last.all.cases))
+                    .font(TabwiseTheme.TextStyle.detail)
+                    .foregroundStyle(TabwiseTheme.textSecondary)
+                    .lineLimit(1)
+                row("autocomplete.measure.saved", last.all.saved, previous?.all.saved, higherIsBetter: true)
+                row("autocomplete.measure.shown", last.all.shownRate, previous?.all.shownRate, higherIsBetter: true)
+                row("autocomplete.measure.right", last.all.precision, previous?.all.precision, higherIsBetter: true)
+                row("autocomplete.measure.wrong", last.all.wrongRate, previous?.all.wrongRate, higherIsBetter: false)
+                LabeledContent(tr("autocomplete.measure.time")) {
+                    Text(tr("autocomplete.playground.ms", last.medianMilliseconds)).monospacedDigit()
+                }
+                if last.leaks {
+                    Text(tr("autocomplete.measure.leaks"))
+                        .font(TabwiseTheme.TextStyle.detail)
+                        .foregroundStyle(TabwiseTheme.textSecondary)
+                }
+            }
+        } header: {
+            Text(tr("autocomplete.measure.title"))
+        }
+        .onDisappear { measuring.cancel() }
+    }
+
+    private func row(_ key: String, _ value: Double, _ before: Double?, higherIsBetter: Bool) -> some View {
+        LabeledContent(tr(key)) {
+            HStack(spacing: TabwiseTheme.Spacing.sm) {
+                if let before {
+                    let change = (value - before) * 100
+                    // Under half a point is noise on a hundred cases.
+                    if abs(change) >= 0.5 {
+                        Text(String(format: "%+.1f", change))
+                            .foregroundStyle((change > 0) == higherIsBetter ? Color.green : Color.orange)
+                    }
+                }
+                Text(value.formatted(.percent.precision(.fractionLength(0))))
+            }
+            .monospacedDigit()
+        }
+    }
+}
+
+/// A measurement running from Settings.
+@MainActor
+final class CompletionMeasuring: ObservableObject {
+    @Published private(set) var progress: (done: Int, all: Int)?
+    @Published private(set) var problem: String?
+    private var task: Task<Void, Never>?
+
+    /// Cases per run from Settings: enough that a change of a few points means something, few enough to take a minute or two.
+    static let cases = 100
+
+    func start() {
+        guard task == nil else { return }
+        problem = nil
+        progress = (0, Self.cases)
+        task = Task { [weak self] in
+            do {
+                let report = try await AutocompleteController.shared.evaluate(count: Self.cases, progress: { done, all in
+                    self?.progress = (done, all)
+                })
+                AutocompleteStore.shared.addEvaluation(report)
+            } catch let problem as AutocompleteController.EvaluationProblem {
+                switch problem {
+                case .noModel: self?.problem = tr("autocomplete.measure.noModel")
+                case .modelDidNotLoad: self?.problem = tr("autocomplete.measure.didNotLoad")
+                case .tooFewTexts: self?.problem = tr("autocomplete.measure.tooFew")
+                case .remoteModel: self?.problem = tr("autocomplete.measure.remote")
+                }
+            } catch {}
+            self?.progress = nil
+            self?.task = nil
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        AutocompleteController.shared.cancelPlaygroundCompletion()
     }
 }
 

@@ -210,6 +210,35 @@ final class AutocompleteStore: ObservableObject {
         adapter = nil
     }
 
+    // MARK: Measuring
+
+    /// Earlier measurements (`CompletionEvaluation.Report`), newest last: numbers and settings only, never text, so plain.
+    @Published private(set) var evaluations: [CompletionEvaluation.Report] = AutocompleteStore.readEvaluations()
+
+    private static var evaluationsFile: URL { folder.appendingPathComponent("evaluations.json") }
+
+    private static func readEvaluations() -> [CompletionEvaluation.Report] {
+        guard let data = try? Data(contentsOf: evaluationsFile) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([CompletionEvaluation.Report].self, from: data)) ?? []
+    }
+
+    /// Keeps a measurement. The file is read again first: a run from the command line may have added one meanwhile.
+    func addEvaluation(_ report: CompletionEvaluation.Report) {
+        let all = Array((Self.readEvaluations() + [report]).suffix(CompletionEvaluation.historyLimit))
+        evaluations = all
+        do {
+            try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try SafeStorage.write(try encoder.encode(all), to: Self.evaluationsFile)
+        } catch {
+            Log.storage.error("Autocomplete: measurement not saved: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     // MARK: Pausing
 
     func isPaused(app bundleID: String?, now: Date = Date()) -> Bool {

@@ -257,19 +257,8 @@ final class AutocompleteController: ObservableObject {
         }
         if phrases.isEmpty { applyPersonalization() }
         Task {
-            let folder = AutocompleteStore.modelsFolder
-            let found = await Task.detached(priority: .utility) {
-                CompletionModelLocator.foundModels() + CompletionModelLocator.ownModels(in: folder)
-            }.value
-            // A scan that started before a file was deleted still lists it.
-            candidates = found.filter { FileManager.default.fileExists(atPath: $0.url.path) }
-            EmbeddedModel.shared.refreshInstalled()
-            brainModels = EmbeddedModel.shared.autocompleteModels
-            let usual = CompletionSource.resolve(stored: prefs.modelPath, files: found, brainModels: brainModels)
-            if case .gguf(let file) = usual { lighterModel = CompletionModelLocator.lighter(than: file, candidates: found) } else { lighterModel = nil }
-            let model = power.lighterModel ? lighterModel.map(CompletionSource.gguf) ?? usual : usual
-            if model?.identity != activeModel?.identity || (completer != nil && loadedAdapter != adapterIdentity(for: model)) { unload() }
-            activeModel = model
+            await resolveModel()
+            let model = activeModel
             guard prefs.enabled else { return }
             guard trusted, start() else {
                 state = .noAccess
@@ -287,6 +276,23 @@ final class AutocompleteController: ObservableObject {
             if completer == nil, await loadedCompleter(for: model) != nil { scheduleUnload() }
             if case .brain(let id, _) = model { EmbeddedModel.shared.preloadForAutocomplete(id) }
         }
+    }
+
+    /// Finds the models on this Mac and picks the one autocomplete runs (`activeModel`), without starting anything.
+    func resolveModel() async {
+        let folder = AutocompleteStore.modelsFolder
+        let found = await Task.detached(priority: .utility) {
+            CompletionModelLocator.foundModels() + CompletionModelLocator.ownModels(in: folder)
+        }.value
+        // A scan that started before a file was deleted still lists it.
+        candidates = found.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+        EmbeddedModel.shared.refreshInstalled()
+        brainModels = EmbeddedModel.shared.autocompleteModels
+        let usual = CompletionSource.resolve(stored: prefs.modelPath, files: found, brainModels: brainModels)
+        if case .gguf(let file) = usual { lighterModel = CompletionModelLocator.lighter(than: file, candidates: found) } else { lighterModel = nil }
+        let model = power.lighterModel ? lighterModel.map(CompletionSource.gguf) ?? usual : usual
+        if model?.identity != activeModel?.identity || (completer != nil && loadedAdapter != adapterIdentity(for: model)) { unload() }
+        activeModel = model
     }
 
     func askForAccessibility() {
@@ -1868,6 +1874,98 @@ final class AutocompleteController: ObservableObject {
 
     /// The Playground typed on: stop the running suggestion at its next token.
     func cancelPlaygroundCompletion() { completer?.cancel() }
+
+    // MARK: Measuring
+
+    enum EvaluationProblem: Error, Equatable {
+        case noModel
+        case modelDidNotLoad
+        /// Too few recorded texts to cut (`CompletionEvaluation.minimumText` characters or more).
+        case tooFewTexts
+        /// The model runs outside this Mac: measuring would send the recorded texts there, so only when asked for.
+        case remoteModel
+    }
+
+    /// The fewest cases a measurement is worth anything with.
+    static let minimumEvaluationCases = 10
+
+    /// Measures how well suggestions predict the user's own recorded writing (see `CompletionEvaluation`), with the model,
+    /// prompt and settings autocomplete runs now, as the Playground does. The same `seed` and `count` give the same cases, so
+    /// two runs compare a change. With the personal model on, only texts written after it was trained are used, since it
+    /// learned from the ones before; when there are too few of those, all are used and the report says it `leaks`.
+    /// - Parameters:
+    ///   - progress: Gets the number of cases done and the number in all after each one.
+    ///   - each: Gets every case with its suggestion and outcome (for `--details` on the command line; holds the user's text).
+    ///   - allowRemote: Also with a model outside this Mac, which then gets the recorded texts and is paid per request.
+    func evaluate(count: Int, seed: UInt64 = 1, label: String? = nil, allowRemote: Bool = false,
+                  progress: ((Int, Int) -> Void)? = nil,
+                  each: ((CompletionEvaluation.Case, String?, CompletionEvaluation.Outcome) -> Void)? = nil) async throws -> CompletionEvaluation.Report {
+        if activeModel == nil { await resolveModel() }
+        guard let model = activeModel else { throw EvaluationProblem.noModel }
+        if case .remote = model, !allowRemote { throw EvaluationProblem.remoteModel }
+        let personal = adapterIdentity(for: model) == Self.personalAdapterIdentity
+        let after = personal ? store.adapter?.date : nil
+        var cases = CompletionEvaluation.cases(from: store.samples.samples, count: count, seed: seed, newerThan: after)
+        var leaks = false
+        if after != nil, cases.count < Self.minimumEvaluationCases {
+            cases = CompletionEvaluation.cases(from: store.samples.samples, count: count, seed: seed)
+            leaks = true
+        }
+        guard cases.count >= Self.minimumEvaluationCases else { throw EvaluationProblem.tooFewTexts }
+        guard await loadedCompleter(for: model) != nil else { throw EvaluationProblem.modelDidNotLoad }
+        // The learned phrases go into the prompt; they are worked out in the background after the model loads.
+        for _ in 0..<50 where prefs.learn && frequentPhrases.isEmpty { try? await Task.sleep(nanoseconds: 100_000_000) }
+
+        var accumulator = CompletionEvaluation.Accumulator(report: CompletionEvaluation.Report(
+            date: Date(), label: label, model: model.title, eagerness: prefs.eagerness, maxWords: prefs.maxWords,
+            candidates: suggestionCandidates, personalModel: personal, textsAfter: leaks ? nil : after, leaks: leaks,
+            seed: seed, requested: count, fingerprint: CompletionEvaluation.fingerprint(cases)))
+        var appNames: [String: String] = [:]
+        for (index, item) in cases.enumerated() {
+            try Task.checkCancellation()
+            if appNames[item.app] == nil { appNames[item.app] = Self.appName(bundleID: item.app) ?? "" }
+            let (suggestion, milliseconds) = await evaluationSuggestion(for: item, appName: appNames[item.app])
+            let outcome = CompletionEvaluation.score(suggestion: suggestion, truth: item.truth, maxWords: prefs.maxWords)
+            accumulator.add(outcome, midWord: item.midWord, milliseconds: milliseconds)
+            each?(item, suggestion, outcome)
+            progress?(index + 1, cases.count)
+        }
+        scheduleUnload()
+        return accumulator.report
+    }
+
+    /// One case as the Playground asks it, with what a field in that app would add: its instructions, its name, and the earlier
+    /// writing that fits (without the text the case comes from).
+    private func evaluationSuggestion(for item: CompletionEvaluation.Case, appName: String?) async -> (String?, Int) {
+        guard let completer else { return (nil, 0) }
+        var input = CompletionContext(before: item.before)
+        input.instructions = prefs.instructions(app: item.app, site: nil)
+        if prefs.windowContext, let appName, !appName.isEmpty { input.appName = appName }
+        let topic = [input.topic(before: item.before), item.context ?? ""].joined(separator: "\n")
+        if prefs.memoryContext { input.facts = AboutYou.pick(prefs.aboutYou, for: topic) }
+        if prefs.learn, prefs.personalStrength > 0 {
+            var others = store.samples
+            others.remove(item.source)
+            input.samples = others.relevant(for: item.app, about: topic, excluding: item.before, limit: 2)
+            input.phrases = frequentPhrases
+        }
+        let prompt = builder.build(input)
+        var options = CompletionOptions(maxWords: prefs.maxWords, eagerness: prefs.eagerness)
+        options.heal = Self.heals(item.before)
+        options.candidates = suggestionCandidates
+        let start = Date()
+        let result = await completer.complete(prompt: prompt, options: options, partial: nil)
+        let milliseconds = Int(Date().timeIntervalSince(start) * 1000)
+        let suggestion = result.flatMap {
+            CompletionSuggestion.make(raw: $0.text, before: item.before, maxWords: options.maxWords, truncated: $0.truncated, unfinished: $0.unfinished)
+        }
+        return (suggestion?.remaining, milliseconds)
+    }
+
+    private static func appName(bundleID: String) -> String? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+    }
 
     // MARK: The model
 

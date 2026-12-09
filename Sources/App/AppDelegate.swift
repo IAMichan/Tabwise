@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var countWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // `Tabwise --evaluate`: measure the suggestions and quit, nothing else (see `EvaluationCommand`).
+        if EvaluationCommand.requested { return EvaluationCommand.run() }
         EnergyMonitor.shared.start()
         AppUpdater.shared.start()
         makeStatusItem()

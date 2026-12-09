@@ -10,7 +10,7 @@ Turn it on from the menu bar icon or in **Settings**, which has five pages:
 - **General:** On/off toggle and live status (including what stands in the way: Secure Input held by another app, named when macOS says which, and macOS's own inline predictions, with a button to Keyboard settings), model selection (a local GGUF model on your Mac, a custom `.gguf` file, a one-click download, an MLX model, or a model outside this Mac: a model API, Ollama or LM Studio, or your subscription through Claude Code or Codex), suggestion length and eagerness, and customizable shortcuts.
 - **Apps:** Every installed app with its icon and toggle. Search or filter by Enabled/Disabled. Click any app for custom per-app instructions, whether to leave `Tab` to the app, mid-line suggestions, learning, font size, vertical offset, or pausing. Below the app list, configure per-website rules and instructions inside browsers. Terminals, code editors, and password managers are disabled by default. VS Code and its forks (Cursor, Windsurf, VSCodium) are the exception: suggestions appear in their chat inputs (Claude Code, Copilot Chat) and other prose fields, never in the code editor or the terminal, which `CompletionFieldKind` recognizes from the web classes Electron exposes (`AXDOMClassList`: Monaco, xterm.js).
 - **Style & Context:** What context the model receives (active app and window title, facts about you, screen text, clipboard), **About you** (facts you write yourself), your writing style and local learning, the **Personal model** (a LoRA adapter trained on your own writing), emoji shortcodes, typo correction, and alternative word suggestions.
-- **Playground:** A text box to try autocomplete without leaving Settings. It uses the same model, accept keys, and suggestion settings as other apps (your instructions included; screen, window, and clipboard are left out), and shows the model's raw answer, what was shown, how long it took, and the full prompt the model read. Nothing typed there is saved or counted in the statistics.
+- **Playground:** A text box to try autocomplete without leaving Settings. It uses the same model, accept keys, and suggestion settings as other apps (your instructions included; screen, window, and clipboard are left out), and shows the model's raw answer, what was shown, how long it took, and the full prompt the model read. Nothing typed there is saved or counted in the statistics. Below it, **Measure suggestions** (see [Measuring](#measuring)).
 - **Statistics:** Usage counts for today, this week, and all time, a 30-day chart, estimated typing time saved, characters completed, acceptance rate, daily streak, and top apps. Tabwise only records aggregate counts—never what you typed.
 
 ## Key Features
@@ -72,6 +72,40 @@ Turn it on from the menu bar icon or in **Settings**, which has five pages:
 - **Recorded texts:** the writing Tabwise learned from can be read under **Style & Context** (the newest 100, with the app and date) and deleted one by one, besides all at once.
 - **Where a suggestion came from:** each one logs its source and time (Console, subsystem `nl.imdigital.tabwise`, category `autocomplete`, "served from": memo, learned phrase, written ahead, model, or model (cold) when it still had to load).
 - **Chat models first:** automatic model choice prefers a chat (instruct) model, then a base model, and a code or math model last. Measured with Gemma 4 E4B on eight everyday messages (Dutch and English, with and without screen context): the instruct model made a suggestion for all eight, sure of its first word 36–98% of the time; the base model of the same size made one for only two, mostly too unsure (6–28%) to show anything. Settings recommends Gemma 4 E4B Instruct from 24 GB of memory and E2B Instruct from 16 GB.
+
+## Measuring
+
+Whether a change makes suggestions better is measured, not guessed (`CompletionEvaluation`). The texts autocomplete
+recorded are cut at points, and the model continues what came before each cut with the prompt, settings and model
+autocomplete runs now, as the Playground asks it: the app's instructions and name, About you, and the earlier writing
+that fits, without the text the case comes from. The suggestion is then held against what the user really wrote there.
+
+- **Cases:** up to two cuts per text of 40 characters or more, at least 12 characters in: three quarters right after a
+  space, a quarter inside a word (token healing). What the user wrote after the cut runs to the end of that line. The
+  order of the texts and the cuts come from the seed and each text itself, so the same seed picks the same cases, and a
+  text recorded since the last run moves few of the others; the report's `fingerprint` says whether the cases were the
+  very same.
+- **Scoring:** the words of a suggestion are taken one by one, each with its space, while they match what was written
+  (curly quotes count as plain ones; a last word that starts a longer one counts, as the user takes it and types on).
+- **Numbers:** *typing saved* (characters taken, out of what the first `maxWords` words of the truth hold: the main
+  number), *shown* (how often a suggestion came), *first word right* (of those shown) and *wrong shown* (of all cases: a
+  suggestion that is in the way), the median and 90% time, and each of these for cuts after a space and inside a word.
+- **Personal model:** it learned from the recorded texts, so with it on only texts written after it was trained count.
+  When there are fewer than ten of those, all are used and the report says it leaks.
+- **What it does not see:** the window around the field (only the words of it a text keeps), the clipboard, learned
+  phrases that show without the model, and writing ahead. It measures the model and its prompt.
+- **Privacy:** nothing leaves the Mac. A model outside it is refused, since it would get the recorded texts, unless
+  asked for (`--remote`). Reports hold numbers and settings only and are kept in `evaluations.json` (the last 30).
+
+From **Settings › Playground › Measure suggestions** (100 cases, with the change since the last run on the same seed), or
+from the command line, which prints the report as JSON and a summary with the change to standard error:
+
+```sh
+/Applications/Tabwise.app/Contents/MacOS/Tabwise --evaluate [--cases 100] [--seed 1] [--label "new prompt"] [--details] [--remote]
+```
+
+`--details` adds every case with its text, the suggestion and the outcome: the user's own writing, so it is printed,
+never saved. A run with the same model gives the same numbers every time (greedy decoding).
 
 ## Emoji Picker
 

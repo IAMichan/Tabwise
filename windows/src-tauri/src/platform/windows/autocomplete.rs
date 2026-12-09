@@ -6,25 +6,26 @@
 //! goes to the app untouched. It never records which key was pressed: the controller only learns "a key", "accept",
 //! "Escape" or "a click". Password fields, elevated apps and the secure desktop are skipped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use autocomplete_core::autocomplete::prefs::{ChordKey, KeyChord};
 use autocomplete_core::i18n::{tr, trf};
 use autocomplete_core::platform::{FieldSkip, FocusedField, InputEvent, ScreenRect, TextInput};
-use windows::core::BOOL;
+use windows::core::{Interface, BOOL};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
+use windows::Win32::System::Com::{CoCreateInstance, CoUninitialize, CLSCTX_INPROC_SERVER, SAFEARRAY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_NAME,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenProcessToken, SetThreadPriority,
+    PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -34,16 +35,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, PostThreadMessageW,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, GUITHREADINFO,
-    GWL_EXSTYLE, HC_ACTION, HHOOK, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindowAsync, UnhookWindowsHookEx, GUITHREADINFO,
+    GWL_EXSTYLE, HC_ACTION, HHOOK, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use super::screen::{com, display_name, exe_path, title};
 
 /// `dwExtraInfo` on the key events the app sends itself, so the hook lets them through without reporting them.
 const MARKER: usize = 0x5441_4257; // "TABW"
+/// Thread message to the hook thread: install (`wparam = 1`) or remove (`wparam = 0`) `WH_MOUSE_LL` on demand.
+const WM_SET_MOUSE_HOOK: u32 = WM_APP + 1;
 
 /// Characters of text before the cursor that are read.
 const BEFORE_LIMIT: i32 = 3_000;
@@ -63,8 +67,23 @@ static RETURN_TAKES: AtomicBool = AtomicBool::new(false);
 static CARD: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
 /// A click on the card was taken: its button-up does not reach the app either.
 static MOUSE_UP_SWALLOW: AtomicBool = AtomicBool::new(false);
+/// Hook thread id (0 when stopped), so `arm`/`set_picker`/hook callbacks can toggle `WH_MOUSE_LL` without locks.
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 type Sink = Arc<dyn Fn(InputEvent) + Send + Sync>;
 static SINK: RwLock<Option<Sink>> = RwLock::new(None);
+type AppFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+static APP_FILTER: RwLock<Option<AppFilter>> = RwLock::new(None);
+
+fn sync_mouse_hook() {
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid == 0 {
+        return;
+    }
+    let want = ARMED.load(Ordering::Acquire) || PICKER.load(Ordering::Acquire);
+    unsafe {
+        let _ = PostThreadMessageW(tid, WM_SET_MOUSE_HOOK, WPARAM(usize::from(want)), LPARAM(0));
+    }
+}
 
 const SHIFT: u32 = 1 << 16;
 const CONTROL: u32 = 1 << 17;
@@ -108,49 +127,54 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             let message = wparam.0 as u32;
             let vk = info.vkCode;
             if message == WM_KEYUP || message == WM_SYSKEYUP {
-                if SWALLOWED.load(Ordering::SeqCst) == vk {
-                    SWALLOWED.store(0, Ordering::SeqCst);
+                if SWALLOWED.load(Ordering::Relaxed) == vk {
+                    SWALLOWED.store(0, Ordering::Relaxed);
                     return LRESULT(1);
                 }
             } else if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && !is_modifier(vk) {
-                let windows_key = down(VK_LWIN) || down(VK_RWIN);
-                let chord = vk
-                    | if down(VK_SHIFT) { SHIFT } else { 0 }
-                    | if down(VK_CONTROL) { CONTROL } else { 0 }
-                    | if down(VK_MENU) { ALT } else { 0 };
-                if ARMED.load(Ordering::SeqCst) && !windows_key {
-                    let event = if chord == WORD_KEY.load(Ordering::SeqCst) {
-                        Some(InputEvent::AcceptWord)
-                    } else if chord == ALL_KEY.load(Ordering::SeqCst) {
-                        Some(InputEvent::AcceptAll)
-                    } else if chord == VK_ESCAPE.0 as u32 {
-                        Some(InputEvent::Escape)
-                    } else {
-                        None
-                    };
-                    if let Some(event) = event {
-                        SWALLOWED.store(vk, Ordering::SeqCst);
-                        emit(event);
-                        return LRESULT(1);
-                    }
-                    if PICKER.load(Ordering::SeqCst) {
-                        match picker_key(vk, chord) {
-                            Some((event, true)) => {
-                                SWALLOWED.store(vk, Ordering::SeqCst);
-                                emit(event);
-                                return LRESULT(1);
+                // Fast path: skip all GetAsyncKeyState calls when no suggestion or picker is armed.
+                if ARMED.load(Ordering::Acquire) {
+                    let windows_key = down(VK_LWIN) || down(VK_RWIN);
+                    if !windows_key {
+                        let alt = info.flags.0 & LLKHF_ALTDOWN.0 != 0;
+                        let chord = vk
+                            | if down(VK_SHIFT) { SHIFT } else { 0 }
+                            | if down(VK_CONTROL) { CONTROL } else { 0 }
+                            | if alt { ALT } else { 0 };
+                        let event = if chord == WORD_KEY.load(Ordering::Relaxed) {
+                            Some(InputEvent::AcceptWord)
+                        } else if chord == ALL_KEY.load(Ordering::Relaxed) {
+                            Some(InputEvent::AcceptAll)
+                        } else if chord == VK_ESCAPE.0 as u32 {
+                            Some(InputEvent::Escape)
+                        } else {
+                            None
+                        };
+                        if let Some(event) = event {
+                            SWALLOWED.store(vk, Ordering::Relaxed);
+                            emit(event);
+                            return LRESULT(1);
+                        }
+                        if PICKER.load(Ordering::Acquire) {
+                            match picker_key(vk, chord) {
+                                Some((event, true)) => {
+                                    SWALLOWED.store(vk, Ordering::Relaxed);
+                                    emit(event);
+                                    return LRESULT(1);
+                                }
+                                Some((event, false)) => {
+                                    emit(event);
+                                    return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                                }
+                                None => {}
                             }
-                            Some((event, false)) => {
-                                emit(event);
-                                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
-                            }
-                            None => {}
                         }
                     }
+                    PICKER.store(false, Ordering::Release);
+                    // Any other key: the suggestion no longer fits until the field is read again.
+                    ARMED.store(false, Ordering::Release);
+                    sync_mouse_hook();
                 }
-                PICKER.store(false, Ordering::SeqCst);
-                // Any other key: the suggestion no longer fits until the field is read again.
-                ARMED.store(false, Ordering::SeqCst);
                 emit(InputEvent::Key);
             }
         }
@@ -183,45 +207,32 @@ fn picker_key(vk: u32, chord: u32) -> Option<(InputEvent, bool)> {
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let message = wparam.0 as u32;
-        if message == WM_LBUTTONUP && MOUSE_UP_SWALLOW.swap(false, Ordering::SeqCst) {
+        if message == WM_LBUTTONUP && MOUSE_UP_SWALLOW.swap(false, Ordering::AcqRel) {
             return LRESULT(1);
         }
-        if message == WM_LBUTTONDOWN && PICKER.load(Ordering::SeqCst) {
+        if message == WM_LBUTTONDOWN && PICKER.load(Ordering::Acquire) {
             let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            let [left, top, width, height] = [0, 1, 2, 3].map(|i| CARD[i].load(Ordering::SeqCst));
+            let [left, top, width, height] = [0, 1, 2, 3].map(|i| CARD[i].load(Ordering::Relaxed));
             let (x, y) = (info.pt.x - left, info.pt.y - top);
             if x >= 0 && y >= 0 && x < width && y < height {
-                MOUSE_UP_SWALLOW.store(true, Ordering::SeqCst);
+                MOUSE_UP_SWALLOW.store(true, Ordering::Release);
                 emit(InputEvent::PickerClick { x: x as f64, y: y as f64 });
                 return LRESULT(1);
             }
         }
-        if message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN {
-            PICKER.store(false, Ordering::SeqCst);
-            ARMED.store(false, Ordering::SeqCst);
+        if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN)
+            && (ARMED.swap(false, Ordering::AcqRel) || PICKER.swap(false, Ordering::AcqRel))
+        {
+            sync_mouse_hook();
             emit(InputEvent::Click);
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-thread_local! {
-    static AUTOMATION: std::cell::RefCell<Option<IUIAutomation>> = const { std::cell::RefCell::new(None) };
-}
-
-fn automation() -> Option<IUIAutomation> {
-    AUTOMATION.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            com();
-            *slot = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
-        }
-        slot.clone()
-    })
-}
-
-/// The input desktop is not the normal one: a UAC prompt or the lock screen.
+/// The input desktop is not the normal one: a UAC prompt or the lock screen. Zero-allocation UTF-16 compare.
 fn secure_desktop() -> bool {
+    const DEFAULT_UTF16: [u16; 7] = [b'd' as u16, b'e' as u16, b'f' as u16, b'a' as u16, b'u' as u16, b'l' as u16, b't' as u16];
     unsafe {
         let Ok(desk) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) else { return true };
         let mut name = [0u16; 64];
@@ -235,8 +246,14 @@ fn secure_desktop() -> bool {
         )
         .is_ok();
         let _ = CloseDesktop(desk);
+        if !ok {
+            return true;
+        }
         let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-        !ok || !String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default")
+        if len != DEFAULT_UTF16.len() {
+            return true;
+        }
+        !name[..len].iter().zip(DEFAULT_UTF16).all(|(&a, b)| a <= 0x7F && (a as u8).to_ascii_lowercase() as u16 == b)
     }
 }
 
@@ -259,10 +276,14 @@ fn token_elevated(process: HANDLE) -> Option<bool> {
     }
 }
 
+fn self_elevated() -> bool {
+    static OURS: OnceLock<bool> = OnceLock::new();
+    *OURS.get_or_init(|| token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false))
+}
+
 /// Whether the app runs with more rights than this one: Windows then blocks reading it and typing into it.
 fn more_rights_than_us(pid: u32) -> bool {
-    let ours = token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false);
-    if ours {
+    if self_elevated() {
         return false;
     }
     let theirs = unsafe {
@@ -349,7 +370,7 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 
 /// `delete` Backspaces, then `text` as Unicode key events, in one `SendInput`, all marked as the app's own.
 fn send_keys(delete: usize, text: &str) -> Result<(), String> {
-    let mut inputs: Vec<INPUT> = Vec::new();
+    let mut inputs: Vec<INPUT> = Vec::with_capacity((delete + text.len()) * 2);
     for _ in 0..delete {
         inputs.push(key_input(0x08, 0, KEYBD_EVENT_FLAGS(0)));
         inputs.push(key_input(0x08, 0, KEYEVENTF_KEYUP));
@@ -373,110 +394,199 @@ fn send_keys(delete: usize, text: &str) -> Result<(), String> {
     }
 }
 
+struct PidInfo {
+    app_id: String,
+    app_name: String,
+    elevated: bool,
+}
+
+type UiaRequest = std::sync::mpsc::Sender<Result<FocusedField, FieldSkip>>;
+
+struct UiaWorker {
+    tx: std::sync::mpsc::Sender<UiaRequest>,
+}
+
+impl UiaWorker {
+    fn spawn() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<UiaRequest>();
+        let _ = std::thread::Builder::new().name("tabwise-uia".into()).spawn(move || {
+            com();
+            let automation: Option<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
+            let cache_req = automation.as_ref().and_then(build_cache_request);
+            let mut names: BTreeMap<String, String> = BTreeMap::new();
+            let mut pids: HashMap<u32, PidInfo> = HashMap::new();
+            while let Ok(reply) = rx.recv() {
+                let result = match (&automation, &cache_req) {
+                    (Some(auto), Some(req)) => read_field(auto, req, &mut names, &mut pids),
+                    _ => Err(FieldSkip::NoField),
+                };
+                let _ = reply.send(result);
+            }
+            drop(cache_req);
+            drop(automation);
+            unsafe { CoUninitialize() };
+        });
+        Self { tx }
+    }
+
+    fn read(&self) -> Result<FocusedField, FieldSkip> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.tx.send(reply_tx).map_err(|_| FieldSkip::NoField)?;
+        reply_rx.recv().unwrap_or(Err(FieldSkip::NoField))
+    }
+}
+
+fn build_cache_request(auto: &IUIAutomation) -> Option<IUIAutomationCacheRequest> {
+    unsafe {
+        let req = auto.CreateCacheRequest().ok()?;
+        let _ = req.AddProperty(UIA_IsPasswordPropertyId);
+        let _ = req.AddProperty(UIA_ProcessIdPropertyId);
+        let _ = req.AddProperty(UIA_ControlTypePropertyId);
+        let _ = req.AddProperty(UIA_BoundingRectanglePropertyId);
+        let _ = req.AddProperty(UIA_IsTextEditPatternAvailablePropertyId);
+        let _ = req.AddProperty(UIA_ValueIsReadOnlyPropertyId);
+        let _ = req.AddPattern(UIA_ValuePatternId);
+        let _ = req.AddPattern(UIA_TextPattern2Id);
+        let _ = req.AddPattern(UIA_TextPatternId);
+        Some(req)
+    }
+}
+
+fn resolve_pid<'a>(pid: u32, names: &mut BTreeMap<String, String>, pids: &'a mut HashMap<u32, PidInfo>) -> &'a PidInfo {
+    if pids.len() > 64 {
+        pids.clear();
+    }
+    pids.entry(pid).or_insert_with(|| {
+        let elevated = more_rights_than_us(pid);
+        let path = exe_path(pid).unwrap_or_default();
+        let app_id = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let app_name = names
+            .entry(path.clone())
+            .or_insert_with(|| display_name(&path).unwrap_or_else(|| app_id.trim_end_matches(".exe").to_string()))
+            .clone();
+        PidInfo { app_id, app_name, elevated }
+    })
+}
+
+fn app_allowed(app_id: &str) -> bool {
+    if let Some(filter) = APP_FILTER.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        filter(app_id)
+    } else {
+        true
+    }
+}
+
+fn read_field(
+    automation: &IUIAutomation,
+    cache_req: &IUIAutomationCacheRequest,
+    names: &mut BTreeMap<String, String>,
+    pids: &mut HashMap<u32, PidInfo>,
+) -> Result<FocusedField, FieldSkip> {
+    if secure_desktop() {
+        return Err(FieldSkip::SecureDesktop);
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return Err(FieldSkip::NoField);
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == std::process::id() {
+        return Err(FieldSkip::OwnApp);
+    }
+    let info = resolve_pid(pid, names, pids);
+    if info.elevated {
+        return Err(FieldSkip::Elevated);
+    }
+    let app_id = info.app_id.clone();
+    let app_name = info.app_name.clone();
+    // Skip all UI Automation IPCs in disabled apps (IDEs, terminals, password managers, user-disabled apps).
+    if !app_id.is_empty() && !app_allowed(&app_id) {
+        return Err(FieldSkip::NoField);
+    }
+    unsafe {
+        let element = automation.GetFocusedElementBuildCache(cache_req).map_err(|_| FieldSkip::NoField)?;
+        if element.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+            return Err(FieldSkip::Password);
+        }
+        if element.CachedProcessId().map(|p| p as u32).unwrap_or(0) == std::process::id() {
+            return Err(FieldSkip::OwnApp);
+        }
+        let value = element.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
+        if value.is_some()
+            && element.GetCachedPropertyValue(UIA_ValueIsReadOnlyPropertyId).map(|v| bool::try_from(&v).unwrap_or(true)).unwrap_or(true)
+        {
+            return Err(FieldSkip::NoField);
+        }
+        let kind = element.CachedControlType().unwrap_or(UIA_CustomControlTypeId);
+        let editable_document = kind != UIA_DocumentControlTypeId
+            || value.is_some()
+            || element.GetCachedPropertyValue(UIA_IsTextEditPatternAvailablePropertyId).is_ok_and(|v| bool::try_from(&v).unwrap_or(false));
+        let text2 = element.GetCachedPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id).ok();
+        let text = text2
+            .as_ref()
+            .and_then(|p2| p2.cast::<IUIAutomationTextPattern>().ok())
+            .or_else(|| element.GetCachedPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok());
+        if !(editable_document && text.is_some()) && value.is_none() {
+            return Err(FieldSkip::NoField);
+        }
+        let window_title = title(hwnd);
+        let site = super::browser::focused_site(automation, hwnd, &app_id, &window_title, &element);
+        let field = element.CachedBoundingRectangle().ok().map(|r| ScreenRect {
+            x: r.left as f64,
+            y: r.top as f64,
+            width: (r.right - r.left) as f64,
+            height: (r.bottom - r.top) as f64,
+        });
+        let mut result = FocusedField { app_id, app_name, window_title, site, field, ..Default::default() };
+
+        if let (Some(pattern), true) = (text.as_ref(), editable_document) {
+            let selection = pattern.GetSelection().ok();
+            let first = selection.as_ref().and_then(|s| (s.Length().unwrap_or(0) > 0).then(|| s.GetElement(0).ok()).flatten());
+            result.has_selection = first.as_ref().is_some_and(|r| r.GetText(2).map(|t| !t.is_empty()).unwrap_or(false));
+            if result.has_selection {
+                return Ok(result);
+            }
+            let caret = match text2.as_ref() {
+                Some(p2) => {
+                    let mut active = BOOL(0);
+                    p2.GetCaretRange(&mut active).ok().or(first)
+                }
+                None => first,
+            };
+            let caret = caret.ok_or(FieldSkip::NoField)?;
+            if let Ok(before) = caret.Clone() {
+                let _ = before.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start);
+                let _ = before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -BEFORE_LIMIT);
+                result.before = before.GetText(BEFORE_LIMIT + 10).map(|t| t.to_string()).unwrap_or_default();
+            }
+            if let Ok(after) = caret.Clone() {
+                let _ = after.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &caret, TextPatternRangeEndpoint_End);
+                let _ = after.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, AFTER_LIMIT);
+                result.after = line_rest(&after.GetText(AFTER_LIMIT).map(|t| t.to_string()).unwrap_or_default());
+            }
+            result.caret = caret_rect(&caret).or_else(|| win32_caret(hwnd));
+        } else if let Some(value) = value {
+            // No text pattern: the whole value, with the cursor taken to be at its end.
+            let text = value.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
+            let count = text.chars().count();
+            result.before = text.chars().skip(count.saturating_sub(BEFORE_LIMIT as usize)).collect();
+            result.caret = win32_caret(hwnd);
+        } else {
+            return Err(FieldSkip::NoField);
+        }
+        Ok(result)
+    }
+}
+
 pub struct WindowsTextInput {
     thread: Mutex<Option<u32>>,
-    names: Mutex<BTreeMap<String, String>>,
+    uia: OnceLock<UiaWorker>,
 }
 
 impl WindowsTextInput {
     pub fn new() -> Self {
-        Self { thread: Mutex::new(None), names: Mutex::new(BTreeMap::new()) }
-    }
-
-    fn app(&self, pid: u32) -> (String, String) {
-        let path = exe_path(pid).unwrap_or_default();
-        let file = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let name = {
-            let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());
-            names
-                .entry(path.clone())
-                .or_insert_with(|| display_name(&path).unwrap_or_else(|| file.trim_end_matches(".exe").to_string()))
-                .clone()
-        };
-        (file, name)
-    }
-
-    fn read(&self) -> Result<FocusedField, FieldSkip> {
-        if secure_desktop() {
-            return Err(FieldSkip::SecureDesktop);
-        }
-        let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd.0.is_null() {
-            return Err(FieldSkip::NoField);
-        }
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == std::process::id() {
-            return Err(FieldSkip::OwnApp);
-        }
-        if more_rights_than_us(pid) {
-            return Err(FieldSkip::Elevated);
-        }
-        let automation = automation().ok_or(FieldSkip::NoField)?;
-        unsafe {
-            let element = automation.GetFocusedElement().map_err(|_| FieldSkip::NoField)?;
-            if element.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
-                return Err(FieldSkip::Password);
-            }
-            if element.CurrentProcessId().map(|p| p as u32).unwrap_or(0) == std::process::id() {
-                return Err(FieldSkip::OwnApp);
-            }
-            let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
-            if value.as_ref().is_some_and(|v| v.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true)) {
-                return Err(FieldSkip::NoField);
-            }
-            let kind = element.CurrentControlType().unwrap_or(UIA_CustomControlTypeId);
-            let editable_document = kind != UIA_DocumentControlTypeId
-                || value.is_some()
-                || element
-                    .GetCurrentPropertyValue(UIA_IsTextEditPatternAvailablePropertyId)
-                    .is_ok_and(|v| bool::try_from(&v).unwrap_or(false));
-            let (app_id, app_name) = self.app(pid);
-            let site = super::browser::focused_site(&automation, hwnd, &app_id);
-            let field = element.CurrentBoundingRectangle().ok().map(|r| ScreenRect {
-                x: r.left as f64,
-                y: r.top as f64,
-                width: (r.right - r.left) as f64,
-                height: (r.bottom - r.top) as f64,
-            });
-            let mut result = FocusedField { app_id, app_name, window_title: title(hwnd), site, field, ..Default::default() };
-
-            let text2 = element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id).ok();
-            let text = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok();
-            if let (Some(pattern), true) = (text.as_ref(), editable_document) {
-                let selection = pattern.GetSelection().ok();
-                let first = selection.as_ref().and_then(|s| (s.Length().unwrap_or(0) > 0).then(|| s.GetElement(0).ok()).flatten());
-                result.has_selection = first.as_ref().is_some_and(|r| r.GetText(2).map(|t| !t.is_empty()).unwrap_or(false));
-                let caret = match text2.as_ref() {
-                    Some(p2) => {
-                        let mut active = BOOL(0);
-                        p2.GetCaretRange(&mut active).ok().or(first)
-                    }
-                    None => first,
-                };
-                let caret = caret.ok_or(FieldSkip::NoField)?;
-                if let Ok(before) = caret.Clone() {
-                    let _ = before.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start);
-                    let _ = before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -BEFORE_LIMIT);
-                    result.before = before.GetText(BEFORE_LIMIT + 10).map(|t| t.to_string()).unwrap_or_default();
-                }
-                if let Ok(after) = caret.Clone() {
-                    let _ = after.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &caret, TextPatternRangeEndpoint_End);
-                    let _ = after.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, AFTER_LIMIT);
-                    result.after = line_rest(&after.GetText(AFTER_LIMIT).map(|t| t.to_string()).unwrap_or_default());
-                }
-                result.caret = caret_rect(&caret).or_else(|| win32_caret(hwnd));
-            } else if let Some(value) = value {
-                // No text pattern: the whole value, with the cursor taken to be at its end.
-                let text = value.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
-                let count = text.chars().count();
-                result.before = text.chars().skip(count.saturating_sub(BEFORE_LIMIT as usize)).collect();
-                result.caret = win32_caret(hwnd);
-            } else {
-                return Err(FieldSkip::NoField);
-            }
-            Ok(result)
-        }
+        Self { thread: Mutex::new(None), uia: OnceLock::new() }
     }
 }
 
@@ -499,9 +609,9 @@ impl TextInput for WindowsTextInput {
         std::thread::Builder::new()
             .name("tabwise-hook".into())
             .spawn(move || unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
                 let module = GetModuleHandleW(None).ok().map(|m| m.into());
                 let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0);
-                let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0);
                 let keyboard: HHOOK = match keyboard {
                     Ok(hook) => hook,
                     Err(e) => {
@@ -513,13 +623,30 @@ impl TextInput for WindowsTextInput {
                         return;
                     }
                 };
-                let _ = tx.send(Ok(GetCurrentThreadId()));
+                let tid = GetCurrentThreadId();
+                HOOK_THREAD_ID.store(tid, Ordering::Release);
+                let _ = tx.send(Ok(tid));
+                // WH_MOUSE_LL is installed on demand ONLY while a suggestion or picker is visible, avoiding
+                // 125–8000 Hz mouse-move hook callbacks during normal desktop use.
+                let mut mouse: Option<HHOOK> = None;
                 let mut message = MSG::default();
                 // The hooks run inside this loop; WM_QUIT (from `stop`) ends it.
-                while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+                while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    if message.message == WM_SET_MOUSE_HOOK {
+                        let want = message.wParam.0 != 0;
+                        if want && mouse.is_none() {
+                            mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0).ok();
+                        } else if !want {
+                            if let Some(h) = mouse.take() {
+                                let _ = UnhookWindowsHookEx(h);
+                            }
+                        }
+                    }
+                }
+                HOOK_THREAD_ID.store(0, Ordering::Release);
                 let _ = UnhookWindowsHookEx(keyboard);
-                if let Ok(mouse) = mouse {
-                    let _ = UnhookWindowsHookEx(mouse);
+                if let Some(h) = mouse {
+                    let _ = UnhookWindowsHookEx(h);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -529,9 +656,11 @@ impl TextInput for WindowsTextInput {
     }
 
     fn stop(&self) {
-        ARMED.store(false, Ordering::SeqCst);
+        ARMED.store(false, Ordering::Release);
+        PICKER.store(false, Ordering::Release);
         *SINK.write().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(id) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            HOOK_THREAD_ID.store(0, Ordering::Release);
             unsafe {
                 let _ = PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0));
             }
@@ -539,16 +668,18 @@ impl TextInput for WindowsTextInput {
     }
 
     fn set_keys(&self, word: Option<KeyChord>, all: Option<KeyChord>) {
-        WORD_KEY.store(encode(word), Ordering::SeqCst);
-        ALL_KEY.store(encode(all), Ordering::SeqCst);
+        WORD_KEY.store(encode(word), Ordering::Relaxed);
+        ALL_KEY.store(encode(all), Ordering::Relaxed);
     }
 
     fn arm(&self, armed: bool) {
-        ARMED.store(armed, Ordering::SeqCst);
+        if ARMED.swap(armed, Ordering::AcqRel) != armed {
+            sync_mouse_hook();
+        }
     }
 
     fn focused_field(&self) -> Result<FocusedField, FieldSkip> {
-        self.read()
+        self.uia.get_or_init(UiaWorker::spawn).read()
     }
 
     fn type_text(&self, text: &str) -> Result<(), String> {
@@ -562,11 +693,18 @@ impl TextInput for WindowsTextInput {
     fn set_picker(&self, card: Option<ScreenRect>, return_takes: bool) {
         if let Some(card) = card {
             for (slot, value) in CARD.iter().zip([card.x, card.y, card.width, card.height]) {
-                slot.store(value.round() as i32, Ordering::SeqCst);
+                slot.store(value.round() as i32, Ordering::Relaxed);
             }
         }
-        RETURN_TAKES.store(return_takes, Ordering::SeqCst);
-        PICKER.store(card.is_some(), Ordering::SeqCst);
+        RETURN_TAKES.store(return_takes, Ordering::Relaxed);
+        let open = card.is_some();
+        if PICKER.swap(open, Ordering::AcqRel) != open {
+            sync_mouse_hook();
+        }
+    }
+
+    fn set_app_filter(&self, allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>) {
+        *APP_FILTER.write().unwrap_or_else(|e| e.into_inner()) = Some(allowed);
     }
 
     fn prepare_overlay(&self, handle: isize) {
@@ -592,11 +730,11 @@ impl TextInput for WindowsTextInput {
                         r.y.round() as i32,
                         r.width.round().max(1.0) as i32,
                         r.height.round().max(1.0) as i32,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
                     );
                 }
                 None => {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = ShowWindowAsync(hwnd, SW_HIDE);
                 }
             }
         }

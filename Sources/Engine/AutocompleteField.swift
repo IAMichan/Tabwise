@@ -72,25 +72,33 @@ enum AutocompleteField {
     /// - Parameters:
     ///   - screenHeight: the main screen's height (`NSScreen.screens[0].frame.height`), taken on the main thread.
     ///   - screens: every screen's frame, taken on the main thread: a cursor on none of them is not believed.
+    ///   - bundleID: the frontmost app's bundle identifier (used to skip 40-level `AXWebArea` climbs in native apps).
     ///   - checkCode: tell a code editor or terminal from a chat input (code editors like VS Code, see `isCode`).
-    static func read(screenHeight: CGFloat, screens: [CGRect] = [], checkCode: Bool = false) -> AutocompleteFieldSnapshot? {
+    static func read(screenHeight: CGFloat, screens: [CGRect] = [], bundleID: String? = nil, checkCode: Bool = false) -> AutocompleteFieldSnapshot? {
         guard AXIsProcessTrusted(), let element = focusedElement() else { return nil }
         // Tabwise's own fields are read through AppKit (`readOwn`): asking itself through accessibility would wait on its own
         // main thread.
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success, pid != getpid() else { return nil }
-        // The whole text of the field, asked once per read: in a long document it is a large copy out of the app, which
-        // waits while it answers.
-        let value: String? = attribute(element, kAXValueAttribute)
-        guard isEditable(element, hasValue: value != nil) else { return nil }
-        let role: String? = attribute(element, kAXRoleAttribute)
-        let subrole: String? = attribute(element, kAXSubroleAttribute)
+        // Batch the focused element's core attributes into one Mach IPC call instead of a dozen sequential round-trips.
+        let attrs = copyAttributes(element, names: Self.focusedAttributeNames)
+        let value = attrs[kAXValueAttribute] as? String
+        let role = attrs[kAXRoleAttribute] as? String
+        let subrole = attrs[kAXSubroleAttribute] as? String
         guard role != "AXSecureTextField", subrole != (kAXSecureTextFieldSubrole as String) else { return nil }
+        let roleDescription = attrs[kAXRoleDescriptionAttribute] as? String
+        let editableAncestor = elementValue(attrs["AXEditableAncestor"])
+        let editableFlag = (attrs["AXEditable"] as? Bool) == true
+        guard isEditable(element, role: role, subrole: subrole, roleDescription: roleDescription,
+                         identifier: attrs[kAXIdentifierAttribute] as? String,
+                         label: attrs[kAXDescriptionAttribute] as? String,
+                         editable: editableAncestor != nil || editableFlag,
+                         hasValue: value != nil) else { return nil }
         let flip = { (rect: CGRect) in CGRect(x: rect.minX, y: screenHeight - rect.maxY, width: rect.width, height: rect.height) }
 
         var snapshot: AutocompleteFieldSnapshot
         var fontLocation: Int?
-        if let value, let range = selectedRange(of: element),
+        if let value, let range = cfRangeValue(attrs[kAXSelectedTextRangeAttribute]),
            range.location >= 0, range.location + range.length <= (value as NSString).length {
             let text = value as NSString
             let cursor = range.location + range.length
@@ -120,20 +128,42 @@ enum AutocompleteField {
             snapshot.textColor = font.color
         }
         var windowFrame: CGRect?
-        if let window: AXUIElement = attribute(element, kAXWindowAttribute) {
-            snapshot.windowTitle = attribute(window, kAXTitleAttribute)
-            windowFrame = frame(of: window).map(flip)
+        if let window = elementValue(attrs[kAXWindowAttribute]) {
+            let windowAttrs = copyAttributes(window, names: Self.windowAttributeNames)
+            snapshot.windowTitle = windowAttrs[kAXTitleAttribute] as? String
+            if let origin = cgPointValue(windowAttrs[kAXPositionAttribute]), let size = cgSizeValue(windowAttrs[kAXSizeAttribute]) {
+                windowFrame = flip(CGRect(origin: origin, size: size))
+            }
+        }
+        let elementFrame: CGRect?
+        if let origin = cgPointValue(attrs[kAXPositionAttribute]), let size = cgSizeValue(attrs[kAXSizeAttribute]) {
+            elementFrame = flip(CGRect(origin: origin, size: size))
+        } else {
+            elementFrame = nil
         }
         // A cursor outside its window, its field or any screen (scrolled away, a stale or made-up answer) would put the
         // suggestion somewhere else on screen: better none at all.
-        snapshot.fieldFrame = CompletionPlacement.checkedField(frame(of: element).map(flip), window: windowFrame)
+        snapshot.fieldFrame = CompletionPlacement.checkedField(elementFrame, window: windowFrame)
         snapshot.caret = CompletionPlacement.checkedCaret(snapshot.caret, field: snapshot.fieldFrame, window: windowFrame, screens: screens,
                                                           fontSize: snapshot.fontSize)
-        snapshot.placeholder = attribute(element, kAXPlaceholderValueAttribute)
-        snapshot.site = site(containing: element)
-        if checkCode { snapshot.isCode = isCode(element) }
+        snapshot.placeholder = attrs[kAXPlaceholderValueAttribute] as? String
+        // Only browsers (or elements with a web editable ancestor) live inside an AXWebArea with a URL.
+        if bundleID == nil || AppCatalog.browserBundles.contains(bundleID!) {
+            snapshot.site = site(containing: element)
+        }
+        if checkCode { snapshot.isCode = isCode(element, roleDescription: roleDescription) }
         return snapshot
     }
+
+    private static let focusedAttributeNames: [String] = [
+        kAXValueAttribute, kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute,
+        kAXIdentifierAttribute, kAXDescriptionAttribute, "AXEditableAncestor", "AXEditable",
+        kAXSelectedTextRangeAttribute, kAXWindowAttribute, kAXPositionAttribute, kAXSizeAttribute,
+        kAXPlaceholderValueAttribute,
+    ]
+    private static let windowAttributeNames: [String] = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute]
+    private static let siteAttributeNames: [String] = [kAXRoleAttribute, kAXParentAttribute, kAXURLAttribute]
+    private static let codeAttributeNames: [String] = ["AXDOMClassList", kAXParentAttribute]
 
     // MARK: Tabwise's own fields
 
@@ -190,15 +220,16 @@ enum AutocompleteField {
 
     /// Whether the field is a code editor or terminal, from the web classes of the field and the elements around it (Electron
     /// editors are web pages: Monaco, xterm.js) and its role description.
-    private static func isCode(_ element: AXUIElement) -> Bool {
+    private static func isCode(_ element: AXUIElement, roleDescription: String?) -> Bool {
         var classes: [[String]] = []
         var current = element
         for _ in 0..<CompletionFieldKind.depth {
-            classes.append(attribute(current, "AXDOMClassList") ?? [])
-            guard let parent: AXUIElement = attribute(current, kAXParentAttribute) else { break }
+            let attrs = copyAttributes(current, names: Self.codeAttributeNames)
+            classes.append((attrs["AXDOMClassList"] as? [String]) ?? [])
+            guard let parent = elementValue(attrs[kAXParentAttribute]) else { break }
             current = parent
         }
-        return CompletionFieldKind.isCode(classes: classes, roleDescription: attribute(element, kAXRoleDescriptionAttribute))
+        return CompletionFieldKind.isCode(classes: classes, roleDescription: roleDescription)
     }
 
     // MARK: Which element
@@ -218,16 +249,13 @@ enum AutocompleteField {
 
     /// A field you write in (see `CompletionFieldKind.isWritable`): a text field or area, or (in browsers) an editable web
     /// element. Not a slider or stepper whose value can be set, a search box, an address bar or a page you only read.
-    private static func isEditable(_ element: AXUIElement, hasValue: Bool) -> Bool {
+    private static func isEditable(_ element: AXUIElement, role: String?, subrole: String?, roleDescription: String?,
+                                   identifier: String?, label: String?, editable: Bool, hasValue: Bool) -> Bool {
         var settable: DarwinBoolean = false
         let canSet = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
-        let ancestor: AXUIElement? = attribute(element, "AXEditableAncestor")
-        let editable: Bool? = attribute(element, "AXEditable")
         return CompletionFieldKind.isWritable(CompletionFieldKind.Element(
-            role: attribute(element, kAXRoleAttribute), subrole: attribute(element, kAXSubroleAttribute),
-            roleDescription: attribute(element, kAXRoleDescriptionAttribute), identifier: attribute(element, kAXIdentifierAttribute),
-            label: attribute(element, kAXDescriptionAttribute), settable: canSet, editable: ancestor != nil || editable == true,
-            textValue: hasValue
+            role: role, subrole: subrole, roleDescription: roleDescription, identifier: identifier,
+            label: label, settable: canSet, editable: editable, textValue: hasValue
         ))
     }
 
@@ -235,7 +263,8 @@ enum AutocompleteField {
 
     /// Web content gives spaces as non-breaking spaces, and some editors end with an object replacement character.
     private static func clean(_ text: String) -> String {
-        text.replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{FFFC}", with: "")
+        guard text.contains("\u{00A0}") || text.contains("\u{FFFC}") else { return text }
+        return text.replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{FFFC}", with: "")
     }
 
     /// Before and after the cursor from text markers: from the start of the field to the selection, and from the selection to
@@ -280,6 +309,44 @@ enum AutocompleteField {
 
     // MARK: Values
 
+    private static func copyAttributes(_ element: AXUIElement, names: [String]) -> [String: CFTypeRef] {
+        var values: CFArray?
+        let status = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
+        guard status == .success, let list = values as? [Any] else { return [:] }
+        var result: [String: CFTypeRef] = [:]
+        result.reserveCapacity(names.count)
+        let errorType = AXValueGetTypeID()
+        for (name, raw) in zip(names, list) {
+            let ref = raw as AnyObject
+            if CFGetTypeID(ref) == errorType, AXValueGetType(ref as! AXValue) == .axError { continue }
+            result[name] = ref
+        }
+        return result
+    }
+
+    private static func elementValue(_ ref: CFTypeRef?) -> AXUIElement? {
+        guard let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return (ref as! AXUIElement)
+    }
+
+    private static func cgPointValue(_ ref: CFTypeRef?) -> CGPoint? {
+        guard let ref, CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        return AXValueGetValue(ref as! AXValue, .cgPoint, &point) ? point : nil
+    }
+
+    private static func cgSizeValue(_ ref: CFTypeRef?) -> CGSize? {
+        guard let ref, CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        var size = CGSize.zero
+        return AXValueGetValue(ref as! AXValue, .cgSize, &size) ? size : nil
+    }
+
+    private static func cfRangeValue(_ ref: CFTypeRef?) -> CFRange? {
+        guard let ref, CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        return AXValueGetValue(ref as! AXValue, .cfRange, &range) ? range : nil
+    }
+
     private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success, let value else { return nil }
@@ -287,24 +354,6 @@ enum AutocompleteField {
             return CFGetTypeID(value) == AXUIElementGetTypeID() ? (value as! T) : nil
         }
         return value as? T
-    }
-
-    private static func axValue<T>(_ element: AXUIElement, _ name: String, _ type: AXValueType) -> T? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        let pointer = UnsafeMutablePointer<T>.allocate(capacity: 1)
-        defer { pointer.deallocate() }
-        return AXValueGetValue(value as! AXValue, type, pointer) ? pointer.pointee : nil
-    }
-
-    private static func frame(of element: AXUIElement) -> CGRect? {
-        guard let size: CGSize = axValue(element, kAXSizeAttribute, .cgSize), let origin: CGPoint = axValue(element, kAXPositionAttribute, .cgPoint) else { return nil }
-        return CGRect(origin: origin, size: size)
-    }
-
-    private static func selectedRange(of element: AXUIElement) -> CFRange? {
-        axValue(element, kAXSelectedTextRangeAttribute, .cfRange)
     }
 
     private static func bounds(in element: AXUIElement, location: Int, length: Int) -> CGRect? {
@@ -398,11 +447,12 @@ enum AutocompleteField {
     private static func site(containing element: AXUIElement) -> String? {
         var current = element
         for _ in 0..<40 {
-            if let role: String = attribute(current, kAXRoleAttribute), role == "AXWebArea" {
-                let url: URL? = attribute(current, kAXURLAttribute)
+            let attrs = copyAttributes(current, names: Self.siteAttributeNames)
+            if (attrs[kAXRoleAttribute] as? String) == "AXWebArea" {
+                let url = attrs[kAXURLAttribute] as? URL
                 return url?.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 }
             }
-            guard let parent: AXUIElement = attribute(current, kAXParentAttribute) else { return nil }
+            guard let parent = elementValue(attrs[kAXParentAttribute]) else { return nil }
             current = parent
         }
         return nil

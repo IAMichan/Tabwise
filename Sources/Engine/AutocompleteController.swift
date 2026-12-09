@@ -191,6 +191,9 @@ final class AutocompleteController: ObservableObject {
     /// The plan the controller last acted on (see `powerChanged`).
     private var appliedPower = CompletionPower.full
     private var appObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
+    private var cachedScreens: (height: CGFloat, frames: [CGRect])?
+    private var personalizationVersion = 0
     private var wakeObservers: [NSObjectProtocol] = []
     private var trustTask: Task<Void, Never>?
     private var idleTask: Task<Void, Never>?
@@ -302,8 +305,11 @@ final class AutocompleteController: ObservableObject {
         if prefs.enabled { waitForTrust() }
     }
 
-    /// Writes the last field's text as a sample (at quit).
-    func flush() { commitSample() }
+    /// Writes the last field's text as a sample and flushes pending async saves (at quit).
+    func flush() {
+        commitSample()
+        store.flush()
+    }
 
     /// Until macOS trusts Tabwise there is no key tap: check every 2 s and start once it does.
     private func waitForTrust() {
@@ -336,9 +342,17 @@ final class AutocompleteController: ObservableObject {
                 MainActor.assumeIsolated { self?.publishTapState() }
             }
         }
-        // Fires before the change: publish once it is made.
-        storeObserver = store.objectWillChange.sink { [weak self] _ in
+        // Only settings and pauses affect the key tap; stats updates (`recordShown`/`recordAccepted`) must not re-publish
+        // hot keys on every suggestion.
+        storeObserver = Publishers.Merge3(
+            store.$prefs.map { _ in () },
+            store.$pausedUntil.map { _ in () },
+            store.$appPausedUntil.map { _ in () }
+        ).sink { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.publishTapState() } }
+        }
+        screenObserver = center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cachedScreens = nil }
         }
         // Plugged in or out, Low Power Mode, a battery setting: on to the plan at once, and to the lighter model or back.
         appliedPower = power
@@ -389,6 +403,9 @@ final class AutocompleteController: ObservableObject {
         storeObserver = nil
         powerObserver = nil
         if let appObserver { NSWorkspace.shared.notificationCenter.removeObserver(appObserver) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        screenObserver = nil
+        cachedScreens = nil
         wakeObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         wakeObservers = []
         MemoryPressure.shared.unregister("autocomplete")
@@ -872,10 +889,17 @@ final class AutocompleteController: ObservableObject {
     /// Reads the field on the reading queue; `done` runs on the main queue unless the user did something else meanwhile.
     private func read(in app: NSRunningApplication, done: @escaping (AutocompleteFieldSnapshot?) -> Void) {
         let token = readToken
-        let height = NSScreen.screens.first?.frame.height ?? 0
-        let screens = NSScreen.screens.map(\.frame)
+        let geometry = cachedScreens ?? {
+            let list = NSScreen.screens
+            let computed = (height: list.first?.frame.height ?? 0, frames: list.map(\.frame))
+            cachedScreens = computed
+            return computed
+        }()
+        let height = geometry.height
+        let screens = geometry.frames
         let pid = app.processIdentifier
-        let checkCode = CompletionPreferences.proseOnly.contains(app.bundleIdentifier ?? "")
+        let bundleID = app.bundleIdentifier
+        let checkCode = CompletionPreferences.proseOnly.contains(bundleID ?? "")
         if pid == ProcessInfo.processInfo.processIdentifier {
             // Tabwise itself: AppKit answers on the main thread, after the key just typed has been handled.
             DispatchQueue.main.async {
@@ -889,7 +913,7 @@ final class AutocompleteController: ObservableObject {
             return
         }
         readQueue.async {
-            let snapshot = AutocompleteField.read(screenHeight: height, screens: screens, checkCode: checkCode)
+            let snapshot = AutocompleteField.read(screenHeight: height, screens: screens, bundleID: bundleID, checkCode: checkCode)
             // Chromium and Electron build their tree on request: ask again so the next key finds the field.
             if snapshot == nil { AutocompleteField.wake(app) }
             DispatchQueue.main.async {
@@ -1762,14 +1786,36 @@ final class AutocompleteController: ObservableObject {
     }
 
     /// Hands the words the user writes often to the model, and learns the phrases they write again and again.
+    /// Heavy n-gram / vocabulary / spelling computation runs off `@MainActor` so app switches and sample commits never stall UI.
     func applyPersonalization() {
-        phrases = prefs.learn ? CompletionPhrases(samples: store.samples.samples, rejected: store.phraseRejections) : CompletionPhrases()
-        frequentPhrases = phrases.frequent()
-        let vocabulary = prefs.learn ? store.samples.vocabulary() : [:]
-        // Words the user writes again and again are theirs (names, jargon, slang), not typos.
-        knownWords = Set(vocabulary.keys.map { $0.lowercased() })
-        writingHabit = prefs.learn ? CompletionSpelling.habit(in: store.samples.samples.map(\.text).joined(separator: "\n")) : .init()
-        completer?.setPersonalization(words: vocabulary, strength: prefs.learn ? prefs.personalStrength : 0)
+        personalizationVersion += 1
+        let version = personalizationVersion
+        guard prefs.learn else {
+            phrases = CompletionPhrases()
+            frequentPhrases = []
+            knownWords = []
+            writingHabit = .init()
+            completer?.setPersonalization(words: [:], strength: 0)
+            return
+        }
+        let samples = store.samples
+        let rejections = store.phraseRejections
+        let strength = prefs.personalStrength
+        Task.detached(priority: .utility) {
+            let builtPhrases = CompletionPhrases(samples: samples.samples, rejected: rejections)
+            let frequent = builtPhrases.frequent()
+            let vocabulary = samples.vocabulary()
+            let known = Set(vocabulary.keys.map { $0.lowercased() })
+            let habit = CompletionSpelling.habit(inTexts: samples.samples.lazy.map(\.text))
+            await MainActor.run {
+                guard self.personalizationVersion == version, self.prefs.learn else { return }
+                self.phrases = builtPhrases
+                self.frequentPhrases = frequent
+                self.knownWords = known
+                self.writingHabit = habit
+                self.completer?.setPersonalization(words: vocabulary, strength: strength)
+            }
+        }
     }
 
     // MARK: Playground
@@ -1823,8 +1869,8 @@ final class AutocompleteController: ObservableObject {
                 case .brain(let id, _): loaded = BrainCompleter(modelID: id)
                 case .remote(let provider, let model): loaded = RemoteCompleter(provider: provider, model: model)
                 }
-                // Another model was chosen while this one loaded: let it go.
-                guard activeModel?.identity == identity else { return nil }
+                // Another model was chosen or autocomplete was turned off/unloaded while this one loaded: let it go.
+                guard !Task.isCancelled, prefs.enabled, activeModel?.identity == identity else { return nil }
                 completer = loaded
                 loadedAdapter = adapter
                 applyPersonalization()
@@ -1902,8 +1948,16 @@ final class AutocompleteController: ObservableObject {
 
     private func unload() {
         idleTask?.cancel()
+        idleTask = nil
+        loading?.task.cancel()
+        loading = nil
         completer?.cancel()
+        let wasBrain = completer is BrainCompleter
         completer = nil
+        // Also unload the shared MLX model container so switching away from MLX or turning autocomplete off frees GBs of GPU RAM immediately.
+        if wasBrain || !prefs.enabled {
+            EmbeddedModel.shared.unload()
+        }
     }
 }
 

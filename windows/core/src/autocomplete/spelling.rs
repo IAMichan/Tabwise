@@ -68,14 +68,31 @@ struct Pair {
 
 /// The habit `text` shows: per family, the variant written clearly more often (four times or more).
 pub fn habit(text: &str) -> Habit {
+    habit_iter(std::iter::once(text))
+}
+
+/// Streams multiple texts into one spelling habit without concatenating them into one large string,
+/// and lowercases ASCII words on the stack with zero heap allocations.
+pub fn habit_iter<'a>(texts: impl IntoIterator<Item = &'a str>) -> Habit {
     let mut counts: HashMap<Family, (usize, usize)> = HashMap::new();
-    for word in text.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()) {
-        let Some((pair, variant)) = LOOKUP.get(word.to_lowercase().as_str()) else { continue };
-        let tally = counts.entry(pair.family).or_default();
-        if *variant == Variant::British {
-            tally.0 += 1;
-        } else {
-            tally.1 += 1;
+    let mut buf = [0u8; 32];
+    for text in texts {
+        for word in text.split(|c: char| !c.is_alphabetic()) {
+            let len = word.len();
+            if !(4..=buf.len()).contains(&len) || !word.is_ascii() {
+                continue;
+            }
+            for (dst, &b) in buf.iter_mut().zip(word.as_bytes()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            let Ok(lower) = std::str::from_utf8(&buf[..len]) else { continue };
+            let Some((pair, variant)) = LOOKUP.get(lower) else { continue };
+            let tally = counts.entry(pair.family).or_default();
+            if *variant == Variant::British {
+                tally.0 += 1;
+            } else {
+                tally.1 += 1;
+            }
         }
     }
     let mut habit = Habit::default();

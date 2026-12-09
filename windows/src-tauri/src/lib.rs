@@ -8,11 +8,11 @@ mod state;
 mod tray;
 mod updates;
 
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent};
 
 pub fn run() {
     let _ = env_logger_init();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_settings(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state::AppState::load())
@@ -41,17 +41,16 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Closing Settings hides it: the app keeps running in the tray.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-            }
-        })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Tabwise could not start");
+    // Settings is destroyed on close to release its WebView2 memory; keep the tray app alive unless exit was requested.
+    app.run(|_app, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
 }
 
 /// Warnings and errors go to stderr in a debug build; a release build on Windows has no console.

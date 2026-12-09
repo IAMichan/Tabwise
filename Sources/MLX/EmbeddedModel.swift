@@ -77,8 +77,9 @@ final class EmbeddedModel: ObservableObject {
     nonisolated static let didUnload = Notification.Name("tabwise.embeddedModel.didUnload")
 
     private init() {
-        // By default MLX keeps a large cache of freed buffers; limited, the rest of the Mac stays responsive.
-        Memory.cacheLimit = 128 * 1024 * 1024
+        // By default MLX keeps a large cache of freed buffers; 64 MB is plenty for short autocomplete generations while
+        // keeping the rest of the Mac responsive.
+        Memory.cacheLimit = 64 * 1024 * 1024
         MemoryPressure.shared.register("embeddedModel") { [weak self] _ in Task { @MainActor in self?.unload() } }
         refreshInstalled()
     }
@@ -142,7 +143,13 @@ final class EmbeddedModel: ObservableObject {
 
     func unload() {
         idleTask?.cancel()
-        guard container != nil else { return }
+        idleTask = nil
+        loading?.task.cancel()
+        loading = nil
+        guard container != nil else {
+            Memory.clearCache()
+            return
+        }
         container = nil
         loadedID = nil
         Memory.clearCache()

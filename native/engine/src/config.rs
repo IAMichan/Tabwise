@@ -34,6 +34,8 @@ pub struct Config {
     pub accept_all: String,
     /// Linux: "popup" shows the suggestion in a small bubble at the cursor, "inline" in the text itself (preedit).
     pub linux_display: String,
+    /// Minutes without typing before llama-server is stopped to free RAM/VRAM (0 = never). Restarts automatically on the next key.
+    pub idle_unload_minutes: u64,
 }
 
 impl Default for Config {
@@ -63,6 +65,7 @@ impl Default for Config {
             accept_word: "Tab".into(),
             accept_all: "Shift+Tab".into(),
             linux_display: "popup".into(),
+            idle_unload_minutes: 15,
         }
     }
 }
@@ -112,12 +115,12 @@ impl Config {
         self.eagerness = self.eagerness.clamp(0.0, 1.0);
         self.context_chars = self.context_chars.clamp(200, 8000);
         self.delay_ms = self.delay_ms.min(500);
+        self.idle_unload_minutes = self.idle_unload_minutes.min(240);
         self
     }
 
     pub fn app_disabled(&self, app: &str) -> bool {
-        let app = app.to_lowercase();
-        !app.is_empty() && self.disabled_apps.iter().any(|a| a.to_lowercase() == app)
+        !app.is_empty() && self.disabled_apps.iter().any(|a| a.eq_ignore_ascii_case(app))
     }
 }
 

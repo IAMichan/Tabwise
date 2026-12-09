@@ -33,25 +33,41 @@ enum CompletionPrivacy {
 
     private static let patterns: [(NSRegularExpression, Check)] = sources.map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
     private static let genericPattern = try! NSRegularExpression(pattern: genericSource)
+    private static let patternsWithGeneric: [(NSRegularExpression, Check)] = patterns + [(genericPattern, Check.none)]
 
     /// `generic: false` keeps long identifiers and hashes, for text a model still has to act on.
     static func sanitize(_ text: String, generic: Bool = true) -> String {
+        guard !text.isEmpty else { return text }
         var result = text
-        for (pattern, check) in patterns + (generic ? [(genericPattern, Check.none)] : []) {
+        let active = generic ? patternsWithGeneric : patterns
+        for (pattern, check) in active {
             let source = result as NSString
+            let matches = pattern.matches(in: result, range: NSRange(location: 0, length: source.length))
+            guard !matches.isEmpty else { continue }
             var output = ""
             var cursor = 0
-            for match in pattern.matches(in: result, range: NSRange(location: 0, length: source.length)) {
-                let candidate = source.substring(with: match.range)
-                switch check {
-                case .luhn where !passesLuhn(candidate): continue
-                case .elevenTest where !passesElevenTest(candidate): continue
-                default: break
+            var changed = false
+            for match in matches {
+                if check != .none {
+                    let candidate = source.substring(with: match.range)
+                    switch check {
+                    case .luhn where !passesLuhn(candidate): continue
+                    case .elevenTest where !passesElevenTest(candidate): continue
+                    default: break
+                    }
                 }
-                output += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor)) + placeholder
+                if !changed {
+                    output.reserveCapacity(result.utf8.count)
+                    changed = true
+                }
+                output += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                output += placeholder
                 cursor = match.range.location + match.range.length
             }
-            result = output + source.substring(from: cursor)
+            if changed {
+                output += source.substring(from: cursor)
+                result = output
+            }
         }
         return result
     }

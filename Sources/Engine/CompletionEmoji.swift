@@ -69,13 +69,13 @@ enum CompletionEmojiCatalog {
             // Every match first, then the cut: the fitting ones lead, best fit first (not in the order of their names).
             var matches = search(query, limit: .max)
             // ":D" is a grin before it is a name starting with d.
-            if let character = emoticons[":" + query], let face = all.first(where: { $0.character == character }) {
+            if let character = emoticons[":" + query], let face = byCharacter[character]?.emoji {
                 matches.removeAll { $0 == face }
                 return Array(([face] + fitting.filter { matches.contains($0) } + matches.filter { !fitting.contains($0) }).prefix(limit))
             }
             return Array((fitting.filter { matches.contains($0) } + matches.filter { !fitting.contains($0) }).prefix(limit))
         }
-        let used = recent.compactMap { character in all.first { $0.character == character } }
+        let used = recent.compactMap { byCharacter[$0]?.emoji }
         var result: [CompletionEmoji] = []
         for emoji in fitting + used + all where !result.contains(emoji) {
             result.append(emoji)
@@ -97,7 +97,7 @@ enum CompletionEmojiCatalog {
             }
         }
         let ranked = scores.sorted { $0.value != $1.value ? $0.value > $1.value : rank($0.key) < rank($1.key) }
-        return ranked.prefix(limit).compactMap { entry in all.first { $0.character == entry.key } }
+        return ranked.prefix(limit).compactMap { byCharacter[$0.key]?.emoji }
     }
 
     /// A word fits a topic word when it is that word, or (from four letters) starts with it: "feestje" fits "feest".
@@ -105,7 +105,16 @@ enum CompletionEmojiCatalog {
         word == key || (key.count >= 4 && word.hasPrefix(key))
     }
 
-    private static func rank(_ character: String) -> Int { all.firstIndex { $0.character == character } ?? .max }
+    private static let byCharacter: [String: (index: Int, emoji: CompletionEmoji)] = {
+        var map: [String: (index: Int, emoji: CompletionEmoji)] = [:]
+        map.reserveCapacity(all.count)
+        for (index, emoji) in all.enumerated() where map[emoji.character] == nil {
+            map[emoji.character] = (index, emoji)
+        }
+        return map
+    }()
+
+    private static func rank(_ character: String) -> Int { byCharacter[character]?.index ?? .max }
 
     /// Per emoji the words that call for it: its names (whole words, not codes like "+1" or "x") and its `topics`.
     private static let topicIndex: [(String, [String])] = all.map { emoji in

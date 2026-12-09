@@ -21,6 +21,13 @@
   let previous = "";
   const columns = 9;
 
+  $effect(() => {
+    return () => {
+      clearTimeout(timer);
+      autocomplete.cancelPlayground();
+    };
+  });
+
   function atEnd(): boolean {
     return !area || (area.selectionStart === text.length && area.selectionEnd === text.length);
   }

@@ -36,7 +36,7 @@ struct CompletionSuggestion: Equatable {
             if before.last?.isWhitespace == true, let first = text.first, ".,!?;:…".contains(first) { return nil }
         }
         // A model that does not know a name writes a placeholder ("Hoi [Naam],"): the suggestion ends before it.
-        if let placeholder = text.range(of: #"[\[<{]\p{L}[\p{L} ._-]{0,30}[\]>}]"#, options: .regularExpression) {
+        if let placeholder = Self.firstMatch(Self.placeholderRegex, in: text) {
             text = text[..<placeholder.lowerBound]
         }
 
@@ -151,10 +151,37 @@ struct CompletionSuggestion: Equatable {
         }
         return result
     }
+
+    private static let placeholderRegex = try! NSRegularExpression(pattern: #"[\[<{]\p{L}[\p{L} ._-]{0,30}[\]>}]"#)
+
+    private static func firstMatch(_ regex: NSRegularExpression, in text: Substring) -> Range<Substring.Index>? {
+        let whole = String(text)
+        let nsRange = NSRange(whole.startIndex..<whole.endIndex, in: whole)
+        guard let match = regex.firstMatch(in: whole, range: nsRange),
+              let range = Range(match.range, in: whole) else { return nil }
+        let startOffset = whole.utf8.distance(from: whole.startIndex, to: range.lowerBound)
+        let endOffset = whole.utf8.distance(from: whole.startIndex, to: range.upperBound)
+        let lower = text.utf8.index(text.startIndex, offsetBy: startOffset)
+        let upper = text.utf8.index(text.startIndex, offsetBy: endOffset)
+        return lower..<upper
+    }
 }
 
 extension String {
-    var completionWordCount: Int { split(whereSeparator: \.isWhitespace).count }
+    /// Zero-allocation word count matching `split(whereSeparator: \.isWhitespace).count`.
+    var completionWordCount: Int {
+        var count = 0
+        var inWord = false
+        for character in self {
+            if character.isWhitespace {
+                inWord = false
+            } else if !inWord {
+                inWord = true
+                count += 1
+            }
+        }
+        return count
+    }
 }
 
 /// Whether to ask the model at all for this cursor position.
@@ -352,11 +379,17 @@ enum CompletionChat {
             + scrubbed + "\n\n" + task
     }
 
+    private static let scrubRegex = try! NSRegularExpression(
+        pattern: #"<\|[^<>\s]{0,40}\|?>|<[^<>\s|]{1,40}\|>|</?(start_of_turn|end_of_turn|bos|eos|s)>|\[/?INST\]"#
+    )
+    private static let ptRegex = try! NSRegularExpression(pattern: #"(^|[-_. ])pt([-_. ]|$)"#)
+
     /// Takes out text that reads as a chat model's control tokens ("<|im_end|>", "<end_of_turn>"), so screen text, the clipboard
     /// or a web page cannot end the user's turn and speak as the model.
     static func scrub(_ text: String) -> String {
-        text.replacingOccurrences(of: #"<\|[^<>\s]{0,40}\|?>|<[^<>\s|]{1,40}\|>|</?(start_of_turn|end_of_turn|bos|eos|s)>|\[/?INST\]"#,
-                                  with: "", options: .regularExpression)
+        guard text.contains("<") || text.contains("[") else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return scrubRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
     }
 
     /// The text around one user message, with the model's turn opened, for chat formats llama.cpp's built-in templates do not
@@ -371,7 +404,8 @@ enum CompletionChat {
     static func isChatModel(name: String, hasTemplate: Bool) -> Bool {
         guard hasTemplate else { return false }
         let lower = name.lowercased()
-        return !(lower.contains("base") || lower.range(of: #"(^|[-_. ])pt([-_. ]|$)"#, options: .regularExpression) != nil)
+        let range = NSRange(lower.startIndex..<lower.endIndex, in: lower)
+        return !(lower.contains("base") || ptRegex.firstMatch(in: lower, range: range) != nil)
     }
 }
 
@@ -839,10 +873,15 @@ enum CompletionScreenColumn {
         }
     }
 
+    private static let timeRegex = try! NSRegularExpression(
+        pattern: #"\s*\b\d{1,2}[:.]\d{2}(\s?[ap]\.?m\.?)?\s*$"#,
+        options: .caseInsensitive
+    )
+
     /// The line without a clock time at its end, as chat apps put next to a message; nil when the time is all there is.
     static func withoutTime(_ line: String) -> String? {
-        let cleaned = line.replacingOccurrences(of: #"\s*\b\d{1,2}[:.]\d{2}(\s?[ap]\.?m\.?)?\s*$"#, with: "",
-                                                options: [.regularExpression, .caseInsensitive])
+        let range = NSRange(line.startIndex..<line.endIndex, in: line)
+        let cleaned = timeRegex.stringByReplacingMatches(in: line, range: range, withTemplate: "")
         let text = cleaned.trimmingCharacters(in: .whitespaces)
         return text.isEmpty ? nil : text
     }

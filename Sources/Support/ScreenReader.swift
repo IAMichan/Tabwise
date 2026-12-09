@@ -18,21 +18,23 @@ enum ScreenReader {
         try await withCheckedThrowingContinuation { continuation in
             // No QoS on purpose: Vision waits on its own worker threads, which have no QoS class.
             ocrQueue.async(flags: .noQoS) {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                // Whatever language the window is in, and the user may switch per message.
-                request.automaticallyDetectsLanguage = true
-                request.usesLanguageCorrection = true
-                let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                do {
-                    try handler.perform([request])
-                    let lines = (request.results ?? []).compactMap { observation -> (text: String, box: CGRect)? in
-                        guard let text = observation.topCandidates(1).first?.string else { return nil }
-                        return (text, observation.boundingBox)
+                autoreleasepool {
+                    let request = VNRecognizeTextRequest()
+                    request.recognitionLevel = .accurate
+                    // Whatever language the window is in, and the user may switch per message.
+                    request.automaticallyDetectsLanguage = true
+                    request.usesLanguageCorrection = true
+                    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                    do {
+                        try handler.perform([request])
+                        let lines = (request.results ?? []).compactMap { observation -> (text: String, box: CGRect)? in
+                            guard let text = observation.topCandidates(1).first?.string else { return nil }
+                            return (text, observation.boundingBox)
+                        }
+                        continuation.resume(returning: lines)
+                    } catch {
+                        continuation.resume(throwing: error)
                     }
-                    continuation.resume(returning: lines)
-                } catch {
-                    continuation.resume(throwing: error)
                 }
             }
         }

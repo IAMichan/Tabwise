@@ -2,9 +2,12 @@
 //! the server) as soon as the suggestion is long enough, the model is no longer sure, the line ends, or a newer key
 //! cancelled it.
 
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 
 use crate::suggest::{finished_words, CompletionOptions, CompletionResult};
@@ -94,28 +97,90 @@ pub fn continues_word(token: &str) -> bool {
     token.chars().next().is_some_and(|c| c.is_alphanumeric() || "'’".contains(c))
 }
 
-/// The probability of the token in a streamed chunk, in either of llama-server's formats.
+#[derive(Serialize)]
+struct StreamRequest<'a> {
+    prompt: &'a str,
+    n_predict: usize,
+    temperature: f32,
+    top_k: u32,
+    stream: bool,
+    cache_prompt: bool,
+    n_probs: usize,
+    id_slot: u32,
+    stop: [&'static str; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grammar: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct TopRequest<'a> {
+    prompt: &'a str,
+    n_predict: usize,
+    temperature: f32,
+    top_k: u32,
+    cache_prompt: bool,
+    n_probs: usize,
+    id_slot: u32,
+}
+
+#[derive(Deserialize)]
+struct OldProbEntry {
+    tok_str: Option<String>,
+    token: Option<String>,
+    logprob: Option<f32>,
+    prob: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct CompletionProbEntry {
+    logprob: Option<f32>,
+    prob: Option<f32>,
+    content: Option<String>,
+    #[serde(default)]
+    probs: Vec<OldProbEntry>,
+    #[serde(default)]
+    top_logprobs: Vec<OldProbEntry>,
+}
+
+#[derive(Deserialize)]
+struct StreamChunk {
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    stop: bool,
+    #[serde(default)]
+    completion_probabilities: Vec<CompletionProbEntry>,
+}
+
+#[derive(Deserialize)]
+struct TopResponse {
+    #[serde(default)]
+    completion_probabilities: Vec<CompletionProbEntry>,
+}
+
+impl StreamChunk {
+    fn probability(&self) -> Option<f32> {
+        let entry = self.completion_probabilities.first()?;
+        if let Some(logprob) = entry.logprob {
+            return Some(logprob.exp());
+        }
+        if let Some(prob) = entry.prob {
+            return Some(prob);
+        }
+        let content = entry.content.as_deref()?;
+        entry.probs.iter().find_map(|p| (p.tok_str.as_deref() == Some(content)).then_some(p.prob).flatten())
+    }
+}
+
+/// The probability of the token in a streamed chunk, in either of llama-server's formats (kept for unit tests).
+#[cfg(test)]
 fn token_probability(chunk: &Value) -> Option<f32> {
-    let entry = chunk.get("completion_probabilities")?.as_array()?.first()?;
-    if let Some(logprob) = entry.get("logprob").and_then(Value::as_f64) {
-        return Some((logprob as f32).exp());
-    }
-    if let Some(prob) = entry.get("prob").and_then(Value::as_f64) {
-        return Some(prob as f32);
-    }
-    // Older format: {"content": "x", "probs": [{"tok_str": "x", "prob": 0.9}, …]}
-    let content = entry.get("content").and_then(Value::as_str)?;
-    entry
-        .get("probs")?
-        .as_array()?
-        .iter()
-        .find_map(|p| (p.get("tok_str").and_then(Value::as_str) == Some(content)).then(|| p.get("prob").and_then(Value::as_f64)).flatten())
-        .map(|p| p as f32)
+    serde_json::from_value::<StreamChunk>(chunk.clone()).ok()?.probability()
 }
 
 pub struct Client {
     agent: ureq::Agent,
-    base_url: String,
+    completion_url: String,
     authorization: String,
 }
 
@@ -127,7 +192,7 @@ impl Client {
             .timeout_read(Duration::from_secs(20))
             .max_idle_connections_per_host(2)
             .build();
-        Self { agent, base_url: base_url.trim_end_matches('/').to_string(), authorization: format!("Bearer {api_key}") }
+        Self { agent, completion_url: format!("{}/completion", base_url.trim_end_matches('/')), authorization: format!("Bearer {api_key}") }
     }
 
     /// One streamed request; `on_token(text, probability)` returns false to stop reading (which closes the
@@ -135,77 +200,80 @@ impl Client {
     fn stream(
         &self,
         prompt: &str,
-        grammar: Option<String>,
+        grammar: Option<&str>,
         n_predict: usize,
         cancelled: &dyn Fn() -> bool,
         on_token: &mut dyn FnMut(&str, Option<f32>) -> bool,
     ) -> Result<bool, String> {
-        let mut body = serde_json::json!({
-            "prompt": prompt,
-            "n_predict": n_predict,
-            "temperature": 0.0,
-            "top_k": 1,
-            "stream": true,
-            "cache_prompt": true,
-            "n_probs": 1,
-            "id_slot": 0,
-            "stop": ["\n", "\r"],
-        });
-        if let Some(grammar) = grammar {
-            body["grammar"] = Value::String(grammar);
-        }
+        let body = StreamRequest {
+            prompt,
+            n_predict,
+            temperature: 0.0,
+            top_k: 1,
+            stream: true,
+            cache_prompt: true,
+            n_probs: 1,
+            id_slot: 0,
+            stop: ["\n", "\r"],
+            grammar,
+        };
         let response = self
             .agent
-            .post(&format!("{}/completion", self.base_url))
+            .post(&self.completion_url)
             .set("Authorization", &self.authorization)
-            .send_json(body)
+            .send_json(&body)
             .map_err(|e| format!("llama-server: {e}"))?;
-        let reader = BufReader::new(response.into_reader());
-        for line in reader.lines() {
+        let mut reader = BufReader::new(response.into_reader());
+        let mut line = String::with_capacity(256);
+        let mut stopped_normally = false;
+        loop {
             if cancelled() {
                 return Ok(false);
             }
-            let line = line.map_err(|e| format!("llama-server: {e}"))?;
-            let Some(data) = line.strip_prefix("data: ") else { continue };
-            let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
-            let content = chunk.get("content").and_then(Value::as_str).unwrap_or("");
-            if !content.is_empty() && !on_token(content, token_probability(&chunk)) {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|e| format!("llama-server: {e}"))?;
+            if n == 0 {
                 break;
             }
-            if chunk.get("stop").and_then(Value::as_bool) == Some(true) {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let Some(data) = trimmed.strip_prefix("data: ") else { continue };
+            let Ok(chunk) = serde_json::from_str::<StreamChunk>(data) else { continue };
+            if !chunk.content.is_empty() && !on_token(&chunk.content, chunk.probability()) {
                 break;
             }
+            if chunk.stop {
+                stopped_normally = true;
+                break;
+            }
+        }
+        // Drain trailing SSE newline / chunked terminator so `ureq` returns the TCP socket to the keep-alive pool.
+        if stopped_normally && !cancelled() {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
         }
         Ok(!cancelled())
     }
 
-    /// The 40 most likely next tokens after `prompt` with their probabilities, most likely first.
+    /// The 20 most likely next tokens after `prompt` with their probabilities, most likely first.
     fn top_tokens(&self, prompt: &str) -> Result<Vec<(String, f32)>, String> {
-        let body = serde_json::json!({
-            "prompt": prompt, "n_predict": 1, "temperature": 0.0, "top_k": 1,
-            "cache_prompt": true, "n_probs": 40, "id_slot": 0,
-        });
-        let value: Value = self
+        let body = TopRequest { prompt, n_predict: 1, temperature: 0.0, top_k: 1, cache_prompt: true, n_probs: 20, id_slot: 0 };
+        let value: TopResponse = self
             .agent
-            .post(&format!("{}/completion", self.base_url))
+            .post(&self.completion_url)
             .set("Authorization", &self.authorization)
-            .send_json(body)
+            .send_json(&body)
             .map_err(|e| format!("llama-server: {e}"))?
             .into_json()
             .map_err(|e| format!("llama-server: {e}"))?;
-        let entry = &value["completion_probabilities"][0];
-        let list = entry.get("top_logprobs").or_else(|| entry.get("probs")).and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(entry) = value.completion_probabilities.into_iter().next() else {
+            return Ok(Vec::new());
+        };
+        let list = if !entry.top_logprobs.is_empty() { entry.top_logprobs } else { entry.probs };
         Ok(list
-            .iter()
+            .into_iter()
             .filter_map(|t| {
-                let token = t.get("token").or_else(|| t.get("tok_str")).and_then(Value::as_str)?;
-                let p = t
-                    .get("logprob")
-                    .and_then(Value::as_f64)
-                    .map(|l| (l as f32).exp())
-                    .or_else(|| t.get("prob").and_then(Value::as_f64).map(|p| p as f32))
-                    .unwrap_or(0.0);
-                Some((token.to_string(), p))
+                let token = t.token.or(t.tok_str)?;
+                let p = t.logprob.map(f32::exp).or(t.prob).unwrap_or(0.0);
+                Some((token, p))
             })
             .collect())
     }
@@ -221,7 +289,8 @@ impl Client {
                 return Ok(Some((String::new(), 0.0)));
             }
             let need = &prefix[head.len()..];
-            let tops = self.top_tokens(&format!("{prompt}{head}"))?;
+            let query: Cow<'_, str> = if head.is_empty() { Cow::Borrowed(prompt) } else { Cow::Owned(format!("{prompt}{head}")) };
+            let tops = self.top_tokens(&query)?;
             let fitting: Vec<&(String, f32)> =
                 tops.iter().filter(|(t, _)| !t.is_empty() && (t.starts_with(need) || need.starts_with(t.as_str()))).collect();
             let Some((token, p)) = fitting.first() else {
@@ -241,8 +310,9 @@ impl Client {
     /// Writes on from `prompt`; the answer starts with `prefix` (token healing, see `prompt::heal_split`), which is
     /// taken off again. `None` when `cancelled()` said so before the answer was complete.
     ///
-    /// The prefix comes from the model's most likely tokens, or else from a grammar for only the first few tokens (a
-    /// grammar makes every token slower); the rest is a normal request that reuses the cache.
+    /// When `prefix == " "` (right after a space), streams directly in one HTTP request first: the model's greedy
+    /// first token already starts with `" "` >90% of the time, avoiding a separate `top_tokens` round-trip and
+    /// prompt re-tokenization. Otherwise heals the prefix from top tokens or a short grammar.
     pub fn complete(
         &self,
         prompt: &str,
@@ -251,6 +321,57 @@ impl Client {
         cancelled: &dyn Fn() -> bool,
         on_partial: &mut dyn FnMut(&str),
     ) -> Result<Option<CompletionResult>, String> {
+        if prefix == " " {
+            let mut gate = WordGate::new(options, 1.0);
+            let mut result = CompletionResult::default();
+            let mut tokens = 0usize;
+            let mut rejected = false;
+            let mut missed_space = false;
+            let ok = self.stream(prompt, None, options.max_tokens, cancelled, &mut |content, probability| {
+                if tokens == 0 && !content.starts_with(' ') {
+                    missed_space = true;
+                    return false;
+                }
+                match gate.step(&result.text, content, probability.unwrap_or(1.0)) {
+                    Step::Admit => {}
+                    Step::Reject => {
+                        rejected = true;
+                        return false;
+                    }
+                    Step::Stop => {
+                        result.unfinished = continues_word(content) && !result.text.ends_with(char::is_whitespace);
+                        return false;
+                    }
+                }
+                if content.contains(['\n', '\r']) {
+                    return false;
+                }
+                result.text.push_str(content);
+                tokens += 1;
+                if gate.first_word_done() {
+                    on_partial(result.text.get(1..).unwrap_or(""));
+                }
+                if finished_words(result.text.get(1..).unwrap_or("")) >= options.max_words {
+                    return false;
+                }
+                if tokens >= options.max_tokens {
+                    result.truncated = true;
+                    return false;
+                }
+                true
+            })?;
+            if !ok {
+                return Ok(None);
+            }
+            if !missed_space {
+                if rejected || !gate.finish() {
+                    return Ok(Some(CompletionResult::default()));
+                }
+                result.text = result.text.get(1..).unwrap_or("").to_string();
+                return Ok(Some(result));
+            }
+        }
+
         let mut head = String::new();
         let mut start_probability = 1.0f32;
         if !prefix.is_empty() {
@@ -273,7 +394,7 @@ impl Client {
             let literal = prefix.replace('\\', "\\\\").replace('"', "\\\"");
             let grammar = format!("root ::= \"{literal}\" [^\\n\\r]*");
             let mut ended = false;
-            let ok = self.stream(prompt, Some(grammar), prefix.chars().count() + 1, cancelled, &mut |content, _| {
+            let ok = self.stream(prompt, Some(&grammar), prefix.chars().count() + 1, cancelled, &mut |content, _| {
                 if content.contains(['\n', '\r']) {
                     ended = true;
                     return false;
@@ -291,9 +412,9 @@ impl Client {
                 return Ok(Some(CompletionResult { text: head[prefix.len()..].to_string(), ..Default::default() }));
             }
         }
-        let full_prompt = format!("{prompt}{head}");
+        let full_prompt: Cow<'_, str> = if head.is_empty() { Cow::Borrowed(prompt) } else { Cow::Owned(format!("{prompt}{head}")) };
         let mut gate = WordGate::new(options, start_probability);
-        let mut result = CompletionResult { text: head.clone(), ..Default::default() };
+        let mut result = CompletionResult { text: head, ..Default::default() };
         let mut tokens = 0usize;
         let mut rejected = false;
         let ok = self.stream(&full_prompt, None, options.max_tokens, cancelled, &mut |content, probability| {

@@ -117,7 +117,41 @@ fn physical_cores() -> Option<usize> {
     (!cores.is_empty()).then_some(cores.len())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn physical_cores() -> Option<usize> {
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    unsafe {
+        let mut needed = 0u32;
+        let _ = GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut needed);
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX),
+            &mut needed,
+        )
+        .ok()?;
+        let mut count = 0usize;
+        let mut offset = 0usize;
+        while offset + std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() <= needed as usize {
+            let entry = &*(buf.as_ptr().add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
+            if entry.Size == 0 {
+                break;
+            }
+            if entry.Relationship == RelationProcessorCore {
+                count += 1;
+            }
+            offset += entry.Size as usize;
+        }
+        (count > 0).then_some(count)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn physical_cores() -> Option<usize> {
     None
 }
@@ -161,9 +195,12 @@ impl Server {
             // Reuse the cache also when the start of the prompt moved a little (the text scrolled out at the top).
             .args(["--cache-reuse", "64"])
             .args(["-b", "512", "-ub", "512"])
-            // Flash attention: about 15% faster per suggestion (measured with tabwise eval).
-            .args(["-fa", "on"])
+            // Flash attention + 8-bit KV cache: ~15% faster per suggestion and ~50% less KV cache VRAM/RAM.
+            .args(["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"])
             .arg("--no-webui");
+        if std::env::var_os("TABWISE_DEBUG").is_none() {
+            command.args(["--log-verbosity", "0"]);
+        }
         match device {
             Some(d) => {
                 command.args(["--device", &d.id, "-ngl", "999"]);
@@ -223,24 +260,25 @@ impl Server {
             if started.elapsed() > timeout {
                 return Err("llama-server did not start in time".into());
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(30));
         }
-        // The GPU compiles a pipeline per batch shape on first use (seconds each with Vulkan): run a long prompt, a few
-        // short extensions and some generated tokens now, so the first real suggestion is as fast as the rest.
         let warm = Instant::now();
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(180)).build();
-        let long: String = "Dit is een opwarmtekst. This is a warm-up text with some words in it. ".repeat(24);
-        for (prompt, n) in [(long.clone(), 1), (format!("{long}En nog"), 1), (format!("{long}En nog een paar woorden"), 8)] {
-            let body =
-                serde_json::json!({"prompt": prompt, "n_predict": n, "cache_prompt": true, "id_slot": 0, "temperature": 0.0, "n_probs": 1});
-            let _ = agent
-                .post(&format!("{}/completion", self.base_url))
-                .set("Authorization", &format!("Bearer {}", self.api_key))
-                .send_json(body);
+        let completion_url = format!("{}/completion", self.base_url);
+        let auth = format!("Bearer {}", self.api_key);
+        let is_vulkan = self.device.as_ref().is_some_and(|d| d.id.to_ascii_lowercase().starts_with("vulkan"));
+        if is_vulkan {
+            // Vulkan compiles a pipeline per batch shape on first use (seconds each): run a long prompt, a few
+            // short extensions and some generated tokens now, so the first real suggestion is as fast as the rest.
+            let long: String = "Dit is een opwarmtekst. This is a warm-up text with some words in it. ".repeat(24);
+            for (prompt, n) in [(long.clone(), 1), (format!("{long}En nog"), 1), (format!("{long}En nog een paar woorden"), 8)] {
+                let body = serde_json::json!({"prompt": prompt, "n_predict": n, "cache_prompt": true, "id_slot": 0, "temperature": 0.0, "n_probs": 1});
+                let _ = agent.post(&completion_url).set("Authorization", &auth).send_json(body);
+            }
         }
+        // On CPU and CUDA, a single 1-token request faults in hot pages without burning 1–3 s of CPU at startup.
         let body = serde_json::json!({"prompt": "Hallo", "n_predict": 1, "cache_prompt": true, "id_slot": 0});
-        let _ =
-            agent.post(&format!("{}/completion", self.base_url)).set("Authorization", &format!("Bearer {}", self.api_key)).send_json(body);
+        let _ = agent.post(&completion_url).set("Authorization", &auth).send_json(body);
         log!("llama-server ready in {} ms (warm-up {} ms)", started.elapsed().as_millis(), warm.elapsed().as_millis());
         Ok(())
     }
@@ -254,6 +292,12 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        #[cfg(windows)]
+        if let Some(job) = self._job.take() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(job as *mut _));
+            }
+        }
     }
 }
 
@@ -293,20 +337,24 @@ fn spawn(mut command: Command) -> std::io::Result<Child> {
 #[cfg(windows)]
 fn kill_with_us(child: &Child) -> Option<isize> {
     use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::JobObjects::*;
     unsafe {
         let job = CreateJobObjectW(None, None).ok()?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(
+        if SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,
             &info as *const _ as *const core::ffi::c_void,
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         )
-        .ok()?;
-        AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).ok()?;
+        .is_err()
+            || AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).is_err()
+        {
+            let _ = CloseHandle(job);
+            return None;
+        }
         Some(job.0 as isize)
     }
 }

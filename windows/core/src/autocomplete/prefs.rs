@@ -214,9 +214,45 @@ pub const OFF_BY_DEFAULT: [&str; 24] = [
 /// An app id as compared: lowercase, without ".exe" (the screen reader reports "WindowsTerminal", rules may say
 /// "WindowsTerminal.exe").
 pub fn normalize_app(id: &str) -> String {
-    let lower = id.trim().to_lowercase();
-    lower.strip_suffix(".exe").map(str::to_string).unwrap_or(lower)
+    let trimmed = id.trim();
+    let without_exe = trimmed
+        .len()
+        .checked_sub(4)
+        .filter(|&i| trimmed.is_char_boundary(i) && trimmed[i..].eq_ignore_ascii_case(".exe"))
+        .map(|i| &trimmed[..i])
+        .unwrap_or(trimmed);
+    without_exe.to_lowercase()
 }
+
+fn strip_exe(s: &str) -> &str {
+    let s = s.trim();
+    s.len().checked_sub(4).filter(|&i| s.is_char_boundary(i) && s[i..].eq_ignore_ascii_case(".exe")).map(|i| &s[..i]).unwrap_or(s)
+}
+
+/// Zero-allocation normalized comparison for two app IDs.
+fn app_eq(a: &str, b: &str) -> bool {
+    let a = strip_exe(a);
+    let b = strip_exe(b);
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
+/// Pre-normalized `OFF_BY_DEFAULT` entries so `is_off_by_default` never allocates 24 strings per keystroke.
+static OFF_BY_DEFAULT_NORMALIZED: std::sync::LazyLock<Vec<(String, bool)>> = std::sync::LazyLock::new(|| {
+    OFF_BY_DEFAULT
+        .iter()
+        .map(|pattern| {
+            let norm = normalize_app(pattern);
+            match norm.strip_suffix('*') {
+                Some(prefix) => (prefix.to_string(), true),
+                None => (norm, false),
+            }
+        })
+        .collect()
+});
 
 /// Whether autocomplete is off by default in this app.
 pub fn is_off_by_default(app: &str) -> bool {
@@ -224,13 +260,7 @@ pub fn is_off_by_default(app: &str) -> bool {
     if app.is_empty() {
         return false;
     }
-    OFF_BY_DEFAULT.iter().any(|pattern| {
-        let pattern = normalize_app(pattern);
-        match pattern.strip_suffix('*') {
-            Some(prefix) => app.starts_with(prefix),
-            None => app == pattern,
-        }
-    })
+    OFF_BY_DEFAULT_NORMALIZED.iter().any(|(pattern, wildcard)| if *wildcard { app.starts_with(pattern) } else { app == *pattern })
 }
 
 /// Normalizes a typed host or URL ("https://www.Mail.Google.com/mail/u/0" -> "mail.google.com"),
@@ -267,8 +297,7 @@ pub fn clean_site(text: &str) -> Option<String> {
 impl AutocompleteSettings {
     /// The rule for an app, whatever spelling its id has in the map.
     pub fn app(&self, app: &str) -> AppRule {
-        let wanted = normalize_app(app);
-        self.apps.iter().find(|(id, _)| normalize_app(id) == wanted).map(|(_, rule)| rule.clone()).unwrap_or_default()
+        self.apps.iter().find(|(id, _)| app_eq(id, app)).map(|(_, rule)| rule.clone()).unwrap_or_default()
     }
 
     /// Changes the rule of an app; a rule back at its defaults is removed.

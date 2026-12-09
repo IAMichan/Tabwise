@@ -70,8 +70,14 @@
       modelError = String(e);
     }
   }
+  // Track only the fields that affect the model list so editing unrelated sliders/toggles does not re-query Ollama/LM Studio.
+  const modelKey = $derived(
+    tab === "general" && ac.enabled
+      ? `${ac.localServer}|${ac.ollamaUrl}|${ac.lmstudioUrl}`
+      : null,
+  );
   $effect(() => {
-    if (tab === "general" && ac.enabled) loadModels();
+    if (modelKey) loadModels();
   });
 
   async function save(patch: Partial<AutocompleteSettings>) {

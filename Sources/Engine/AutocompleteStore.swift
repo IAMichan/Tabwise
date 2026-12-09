@@ -32,6 +32,8 @@ final class AutocompleteStore: ObservableObject {
         defaults.set(Array(([character] + recentEmoji.filter { $0 != character }).prefix(16)), forKey: Self.recentEmojiKey)
     }
     private var statsSave: Task<Void, Never>?
+    /// Serial background queue for JSON encoding, AES-GCM sealing and atomic disk writes so `@MainActor` never stalls.
+    private let saveQueue = DispatchQueue(label: "nl.imdigital.tabwise.store.save", qos: .utility)
 
     /// The files with the user's own words, encrypted on disk (see `CompletionSealing`).
     private static let sealedFiles: Set<String> = ["samples.json", "rejected-phrases.json"]
@@ -129,11 +131,7 @@ final class AutocompleteStore: ObservableObject {
     /// Returns true when the samples changed.
     @discardableResult
     func addSample(_ text: String, app: String, context: String? = nil) -> Bool {
-        // Added to a copy: a sample that changes nothing then leaves the published value (and its observers) alone.
-        var next = samples
-        next.add(CompletionPrivacy.sanitize(text), app: app, context: context)
-        guard next != samples else { return false }
-        samples = next
+        guard samples.add(CompletionPrivacy.sanitize(text), app: app, context: context) else { return false }
         save(samples, "samples.json")
         return true
     }
@@ -236,17 +234,32 @@ final class AutocompleteStore: ObservableObject {
 
     // MARK: Files
 
-    private func save<T: Encodable>(_ value: T, _ name: String) {
+    /// Writes any pending stats and waits for queued background saves to finish (at quit).
+    func flush() {
+        if statsSave != nil {
+            statsSave?.cancel()
+            statsSave = nil
+            save(stats, "stats.json")
+        }
+        saveQueue.sync {}
+    }
+
+    private func save<T: Encodable & Sendable>(_ value: T, _ name: String) {
         guard !locked.contains(name) else { return }
-        do {
-            try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            var data = try encoder.encode(value)
-            if Self.sealedFiles.contains(name), let key { data = try CompletionSealing.seal(data, key: key) }
-            try SafeStorage.write(data, to: Self.folder.appendingPathComponent(name))
-        } catch {
-            Log.storage.error("Autocomplete: \(name, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
+        let folder = Self.folder
+        let seal = Self.sealedFiles.contains(name)
+        let key = self.key
+        saveQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                var data = try encoder.encode(value)
+                if seal, let key { data = try CompletionSealing.seal(data, key: key) }
+                try SafeStorage.write(data, to: folder.appendingPathComponent(name))
+            } catch {
+                Log.storage.error("Autocomplete: \(name, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 

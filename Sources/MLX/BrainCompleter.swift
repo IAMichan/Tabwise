@@ -35,6 +35,8 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
     private var biasCache: (owner: ObjectIdentifier, version: Int, bias: [Int: Float], array: MLXArray?)?
     /// The user's turn in the chat template for the last context, in tokens; nil tokens when the model has no template.
     private var request: (owner: ObjectIdentifier, context: String, tokens: [Int]?)?
+    /// Cached single-token decode for `decode(_:after:)` so the same anchor token is not decoded repeatedly during generation.
+    private var anchorCache: (owner: ObjectIdentifier, token: Int, text: String)?
 
     private struct Checkpoint {
         let owner: ObjectIdentifier
@@ -72,7 +74,9 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
             checkpoint = nil
             biasCache = nil
             request = nil
+            anchorCache = nil
         }
+        Memory.clearCache()
     }
 
     func cancel() { lock.withLock { latest += 1 } }
@@ -224,9 +228,15 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
 
     /// Text of `tokens` as it follows `anchor`. SentencePiece tokenizers drop the space at the start of a decoded text, so
     /// decoding the new tokens alone would glue the first word to the word before it.
-    private func decode(_ tokenizer: MLXLMCommon.Tokenizer, _ tokens: [Int], after anchor: Int?) -> String {
+    private func decode(_ tokenizer: MLXLMCommon.Tokenizer, _ tokens: [Int], after anchor: Int?, owner: ObjectIdentifier) -> String {
         guard let anchor else { return tokenizer.decode(tokenIds: tokens, skipSpecialTokens: true) }
-        let base = tokenizer.decode(tokenIds: [anchor], skipSpecialTokens: true)
+        let base: String
+        if let cached = anchorCache, cached.owner == owner, cached.token == anchor {
+            base = cached.text
+        } else {
+            base = tokenizer.decode(tokenIds: [anchor], skipSpecialTokens: true)
+            anchorCache = (owner, anchor, base)
+        }
         let whole = tokenizer.decode(tokenIds: [anchor] + tokens, skipSpecialTokens: true)
         return whole.hasPrefix(base) ? String(whole.dropFirst(base.count)) : tokenizer.decode(tokenIds: tokens, skipSpecialTokens: true)
     }
@@ -250,7 +260,7 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
             let sampler = ConfidenceSampler(bias: bonus.bias, biasArray: bonus.array)
             if !healing.pending.isEmpty {
                 let tokenizer = context.tokenizer
-                sampler.spell(healing.pending, after: all.last) { token, anchor in self.decode(tokenizer, [token], after: anchor) }
+                sampler.spell(healing.pending, after: all.last) { token, anchor in self.decode(tokenizer, [token], after: anchor, owner: owner) }
             }
             let stopIDs = stopIDs(context, stops)
             var kept: [Int] = []
@@ -275,10 +285,10 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
                 // Not sure any more (or the end): stop here, and never in the middle of a word.
                 guard candidate.keep(probability: probability, isEnd: stopIDs.contains(token), firstBar: options.minFirstProbability,
                                      options: options,
-                                     continuesWord: CompletionHealing.continuesWord(decode(context.tokenizer, [token], after: kept.last ?? all.last)))
+                                     continuesWord: CompletionHealing.continuesWord(decode(context.tokenizer, [token], after: kept.last ?? all.last, owner: owner)))
                 else { break }
                 kept.append(token)
-                text = decode(context.tokenizer, kept, after: all.last)
+                text = decode(context.tokenizer, kept, after: all.last, owner: owner)
                 // The word already typed comes first: the suggestion is what follows it.
                 if !healing.pending.isEmpty {
                     guard text.hasPrefix(healing.pending) else { return nil }
@@ -341,19 +351,25 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
             var starts: [(token: Int, probability: Float)] = [(mainToken, mainProbability)]
             let others = min(options.candidates, candidateLimit) - 1
             if others > 0, state == nil, Self.batchable(layers) {
-                let mainText = decode(tokenizer, [mainToken], after: all.last).trimmingCharacters(in: .whitespaces)
-                let shifted = exp(raw - raw.max(axis: -1, keepDims: true))
-                let total = shifted.sum().item(Float.self)
-                let order = argSort(-raw, axis: -1)[0, 0 ..< (others + 3)].asType(.int32).asArray(Int32.self).map(Int.init)
-                for token in order where starts.count <= others && token != mainToken && !stopIDs.contains(token) {
-                    let probability = shifted[0, token].item(Float.self) / total
-                    let text = decode(tokenizer, [token], after: all.last).trimmingCharacters(in: .whitespaces)
-                    guard probability >= Self.minBranchProbability, !text.isEmpty,
-                          mainText.isEmpty || (!mainText.hasPrefix(text) && !text.hasPrefix(mainText)) else { continue }
+                let mainText = decode(tokenizer, [mainToken], after: all.last, owner: owner).trimmingCharacters(in: .whitespaces)
+                let topCount = min(others + 3, raw.dim(-1))
+                let orderArray = argPartition(-raw, kth: topCount - 1, axis: -1)[0, 0 ..< topCount]
+                let topLogits = raw[0, orderArray]
+                let lse = logSumExp(raw[0], axis: -1)
+                let topProbs = exp(topLogits - lse)
+                eval(orderArray, topProbs)
+                let candidates = zip(orderArray.asType(.int32).asArray(Int32.self), topProbs.asArray(Float.self))
+                    .sorted { $0.1 > $1.1 }
+                for (rawToken, probability) in candidates where starts.count <= others {
+                    let token = Int(rawToken)
+                    guard token != mainToken, !stopIDs.contains(token), probability >= Self.minBranchProbability else { continue }
+                    let text = decode(tokenizer, [token], after: all.last, owner: owner).trimmingCharacters(in: .whitespaces)
+                    guard !text.isEmpty, mainText.isEmpty || (!mainText.hasPrefix(text) && !text.hasPrefix(mainText)) else { continue }
                     starts.append((token, probability))
                 }
             }
             let rows = starts.count
+            defer { if rows > 1 { Memory.clearCache() } }
             if rows > 1 {
                 // The caches are classes: changing each one changes the cache the model reads.
                 for var layer in layers {
@@ -376,11 +392,11 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
                 let bar = index == 0 ? options.minFirstProbability : Self.minBranchProbability
                 let previous = sequences[index].kept.last ?? all.last
                 guard sequences[index].candidate.keep(probability: probability, isEnd: stopIDs.contains(token), firstBar: bar, options: options,
-                                                      continuesWord: CompletionHealing.continuesWord(decode(tokenizer, [token], after: previous)))
+                                                      continuesWord: CompletionHealing.continuesWord(decode(tokenizer, [token], after: previous, owner: owner)))
                 else { return }
                 sequences[index].kept.append(token)
                 sequences[index].token = token
-                var text = decode(tokenizer, sequences[index].kept, after: all.last)
+                var text = decode(tokenizer, sequences[index].kept, after: all.last, owner: owner)
                 if let newline = text.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
                     text = String(text[..<newline])
                     sequences[index].candidate.end()
@@ -389,6 +405,7 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
                 if text.completionWordCount > options.maxWords { sequences[index].candidate.end(atWordLimit: true) }
             }
             for (index, start) in starts.enumerated() { take(start.token, start.probability, into: index) }
+            let rowIndices = MLXArray((0 ..< rows).map(Int32.init))
             for _ in 1..<max(options.maxTokens, 2) {
                 if isCancelled() { return (nil, []) }
                 guard sequences.contains(where: { !$0.candidate.done }) else { break }
@@ -397,9 +414,10 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
                 let output = context.model(LMInput.Text(tokens: input), cache: layers, state: state)
                 state = output.state
                 let step = output.logits[0..., -1, 0...].asType(.float32)
+                // Pick all rows in one batched GPU→CPU sync instead of 2 syncs per row.
+                let picked = Self.pickAll(step, rows: rowIndices, bias: biasArray)
                 for index in sequences.indices where !sequences[index].candidate.done {
-                    let (token, probability) = Self.pick(step, row: index, bias: biasArray)
-                    take(token, probability, into: index)
+                    take(picked[index].token, picked[index].probability, into: index)
                 }
                 // Typed past everything written so far: this request has nothing left to give.
                 if let typed = following.text, !sequences.contains(where: { CompletionFollowing.fits($0.text, typed: typed) }) { return (nil, []) }
@@ -425,13 +443,27 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
     /// A candidate starts with a token at least this likely (as with the llama engine).
     private static let minBranchProbability: Float = 0.03
 
-    /// The most likely token of `row` after the word bonus, with its probability before the bonus (softmax over all tokens).
+    /// The most likely token of `row` after the word bonus, with its probability before the bonus (softmax over all tokens),
+    /// evaluated in one GPU→CPU sync.
     private static func pick(_ logits: MLXArray, row: Int, bias: MLXArray?) -> (Int, Float) {
         let raw = logits[row]
         let scores = bias.map { raw + $0 } ?? raw
-        let token = argMax(scores, axis: -1).item(Int.self)
-        let shifted = exp(raw - raw.max())
-        return (token, (shifted[token] / shifted.sum()).item(Float.self))
+        let token = argMax(scores, axis: -1)
+        let prob = exp(raw[token] - logSumExp(raw, axis: -1))
+        eval(token, prob)
+        return (token.item(Int.self), prob.item(Float.self))
+    }
+
+    /// Vectorized `pick` for all rows in a batch with a single GPU→CPU sync.
+    private static func pickAll(_ logits: MLXArray, rows: MLXArray, bias: MLXArray?) -> [(token: Int, probability: Float)] {
+        let scores = bias.map { logits + $0 } ?? logits
+        let tokens = argMax(scores, axis: -1)
+        let chosen = logits[rows, tokens]
+        let probs = exp(chosen - logSumExp(logits, axis: -1))
+        eval(tokens, probs)
+        let tokenIDs = tokens.asType(.int32).asArray(Int32.self)
+        let probValues = probs.asType(.float32).asArray(Float.self)
+        return zip(tokenIDs, probValues).map { (Int($0.0), $0.1) }
     }
 
     private static func biasArray(_ bias: [Int: Float], size: Int) -> MLXArray {
@@ -468,11 +500,11 @@ final class BrainCompleter: CompletionEngine, @unchecked Sendable {
                                                  prefillStepSize: 512, maxTokens: 4)
                 while let next = iterator.next() {
                     // The rest of the same word: letters, and no space before them.
-                    let piece = decode(context.tokenizer, [next], after: pieces.last)
+                    let piece = decode(context.tokenizer, [next], after: pieces.last, owner: owner)
                     guard let character = piece.first, character.isLetter || character == "'" else { break }
                     pieces.append(next)
                 }
-                guard let entry = CompletionWords.acceptable(decode(context.tokenizer, pieces, after: all.last), excluding: excluding,
+                guard let entry = CompletionWords.acceptable(decode(context.tokenizer, pieces, after: all.last, owner: owner), excluding: excluding,
                                                              among: results) else { continue }
                 if !following.isEmpty {
                     // How well the rest of the sentence goes on after this word: a filler ("very", "please") that fits what
@@ -554,23 +586,39 @@ private final class ConfidenceSampler: LogitSampler {
         if !required.isEmpty, let reads { return spelled(raw: raw, scores: scores, reads: reads) }
         spelling.append(false)
         let token = argMax(scores, axis: -1)
-        let id = token.item(Int.self)
-        // Softmax over the raw logits, for the chosen token only.
-        let shifted = exp(raw - raw.max(axis: -1, keepDims: true))
-        probabilities.append((shifted[0, id] / shifted.sum()).item(Float.self))
+        // Softmax over the raw logits, for the chosen token only, evaluated together with `token` in one GPU→CPU sync.
+        let prob = exp(raw[0, token[0]] - logSumExp(raw[0], axis: -1))
         if wanted > 0, candidates.isEmpty {
-            let order = argSort(-scores, axis: -1)[0, 0 ..< wanted]
-            candidates = order.asType(.int32).asArray(Int32.self).map(Int.init)
-            let logs = raw[0] - logSumExp(raw[0], axis: -1)
-            candidateLogProbabilities = logs[order].asArray(Float.self)
+            let k = min(wanted, raw.dim(-1))
+            let topIdx = argPartition(-scores, kth: k - 1, axis: -1)[0, 0 ..< k]
+            let topScores = scores[0, topIdx]
+            let logs = raw[0, topIdx] - logSumExp(raw[0], axis: -1)
+            eval(token, prob, topIdx, topScores, logs)
+            probabilities.append(prob.item(Float.self))
+            let ids = topIdx.asType(.int32).asArray(Int32.self)
+            let sc = topScores.asArray(Float.self)
+            let lp = logs.asArray(Float.self)
+            let ranked = (0 ..< ids.count).sorted { sc[$0] > sc[$1] }
+            candidates = ranked.map { Int(ids[$0]) }
+            candidateLogProbabilities = ranked.map { lp[$0] }
+        } else {
+            eval(token, prob)
+            probabilities.append(prob.item(Float.self))
         }
         return token
     }
 
     /// The most likely token that fits the word still to be spelled, with its probability among the tokens that fit.
     private func spelled(raw: MLXArray, scores: MLXArray, reads: (Int, Int?) -> String) -> MLXArray {
-        let count = min(Self.spellCandidates, raw.dim(-1))
-        let order = argSort(-scores, axis: -1)[0, 0 ..< count].asType(.int32).asArray(Int32.self).map(Int.init)
+        let vocab = raw.dim(-1)
+        let count = min(Self.spellCandidates, vocab)
+        // Top-k partition + tiny CPU sort avoids an O(V log V) full-vocabulary GPU sort on every healed token.
+        let topIdx = argPartition(-scores, kth: count - 1, axis: -1)[0, 0 ..< count]
+        let topScores = scores[0, topIdx]
+        eval(topIdx, topScores)
+        let topIDs = topIdx.asType(.int32).asArray(Int32.self)
+        let topScoreValues = topScores.asArray(Float.self)
+        let order = (0 ..< topIDs.count).sorted { topScoreValues[$0] > topScoreValues[$1] }.map { Int(topIDs[$0]) }
         var fitting: [Int] = []
         for id in order where CompletionHealing.fits(Array(reads(id, previous).utf8), required) {
             fitting.append(id)
@@ -578,8 +626,8 @@ private final class ConfidenceSampler: LogitSampler {
         }
         // A name or a rare word: none of the likely tokens spells it. Look through the rest of the vocabulary rather than give
         // up (rare: the likely tokens nearly always include a piece of the word).
-        if fitting.isEmpty, count < raw.dim(-1) {
-            let rest = argSort(-scores, axis: -1)[0, count ..< raw.dim(-1)].asType(.int32).asArray(Int32.self).map(Int.init)
+        if fitting.isEmpty, count < vocab {
+            let rest = argSort(-scores, axis: -1)[0, count ..< vocab].asType(.int32).asArray(Int32.self).map(Int.init)
             for id in rest where CompletionHealing.fits(Array(reads(id, previous).utf8), required) {
                 fitting.append(id)
                 if fitting.count == 8 { break }
@@ -591,8 +639,8 @@ private final class ConfidenceSampler: LogitSampler {
             spelling.append(false)
             return argMax(scores, axis: -1)
         }
-        let shifted = exp(raw - raw.max(axis: -1, keepDims: true))
-        let weights = fitting.map { shifted[0, $0].item(Float.self) }
+        let fitLogits = raw[0, MLXArray(fitting.map(Int32.init))]
+        let weights = exp(fitLogits - fitLogits.max()).asArray(Float.self)
         let total = weights.reduce(0, +)
         probabilities.append(total > 0 ? weights[0] / total : 0)
         let bytes = Array(reads(best, previous).utf8)

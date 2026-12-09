@@ -16,19 +16,29 @@ struct TokenPieces {
 
     /// - Parameter piece: the bytes of token `index`.
     init(count: Int, piece: (Int) -> [UInt8]) {
+        self.init(count: count, write: { index, sink in
+            piece(index).withUnsafeBufferPointer(sink)
+        })
+    }
+
+    /// Builds the flat table without allocating a temporary array per token: `write` passes each token's bytes as a raw
+    /// buffer to `sink`.
+    init(count: Int, write: (Int, (UnsafeBufferPointer<UInt8>) -> Void) -> Void) {
         var bytes: [UInt8] = []
         bytes.reserveCapacity(count * 6)
         var offsets: [Int32] = []
         offsets.reserveCapacity(count + 1)
         var first = [[Int32]](repeating: [], count: 256)
         var two: [UInt16: [Int32]] = [:]
+        two.reserveCapacity(4_096)
         for index in 0..<count {
             offsets.append(Int32(bytes.count))
-            let token = piece(index)
-            bytes.append(contentsOf: token)
-            guard let head = token.first else { continue }
-            first[Int(head)].append(Int32(index))
-            if token.count >= 2 { two[UInt16(head) << 8 | UInt16(token[1]), default: []].append(Int32(index)) }
+            write(index) { token in
+                bytes.append(contentsOf: token)
+                guard let head = token.first else { return }
+                first[Int(head)].append(Int32(index))
+                if token.count >= 2 { two[UInt16(head) << 8 | UInt16(token[1]), default: []].append(Int32(index)) }
+            }
         }
         offsets.append(Int32(bytes.count))
         self.bytes = bytes

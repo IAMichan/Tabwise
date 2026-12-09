@@ -1,7 +1,8 @@
 //! The tray icon and its menu: on/off, the model, off in the current app, settings, start with Windows, quit.
-//! Menu events and status changes are picked up by a timer on the UI thread (the menu items live there).
+//! Menu events, status changes and app switches wake the UI thread via `PostMessageW` (zero idle timer wakeups).
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
@@ -9,13 +10,42 @@ use tabwise_engine::models::CATALOG;
 use tabwise_engine::{log, Engine};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
-use windows::Win32::UI::WindowsAndMessaging::{PostQuitMessage, SetTimer};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, PostMessageW, PostQuitMessage, RegisterClassW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WNDCLASSW,
+};
 
 use super::{autostart, Event};
 
+const WM_TRAY_UPDATE: u32 = WM_APP + 2;
+
+static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
 /// The program that last had the focus in a field (set by the controller), for "Off in …".
-pub static LAST_APP: Mutex<String> = Mutex::new(String::new());
+static LAST_APP: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<Option<String>> = Mutex::new(None);
+
+fn notify() {
+    let hwnd = NOTIFY_HWND.load(Ordering::Acquire);
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_TRAY_UPDATE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Updates the last focused app name for "Off in …" and wakes the UI thread only when it changes.
+pub fn set_last_app(app: &str) {
+    let mut guard = LAST_APP.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_str() != app {
+        guard.clear();
+        guard.push_str(app);
+        drop(guard);
+        notify();
+    }
+}
 
 struct State {
     engine: Engine,
@@ -58,8 +88,50 @@ fn open_in_notepad(path: &std::path::Path) {
     let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
 }
 
+unsafe extern "system" fn notify_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_TRAY_UPDATE {
+        STATE.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.update();
+            }
+        });
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn create_notify_window() -> Result<HWND, String> {
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(notify_proc),
+            hInstance: instance.into(),
+            lpszClassName: w!("TabwiseTrayNotify"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("TabwiseTrayNotify"),
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
 impl Tray {
     pub fn new(engine: Engine, events: Sender<Event>) -> Result<Self, String> {
+        let hwnd = create_notify_window()?;
+        NOTIFY_HWND.store(hwnd.0 as isize, Ordering::Release);
         let config = engine.config();
         let status = MenuItem::new(engine.status().text(), false, None);
         let enabled = CheckMenuItem::new("Suggesties aan", true, config.enabled, None);
@@ -111,6 +183,7 @@ impl Tray {
         engine.on_status(|status| {
             log!("status: {}", status.text());
             *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(status.text());
+            notify();
         });
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
@@ -130,20 +203,18 @@ impl Tray {
                 quit,
             })
         });
-        unsafe {
-            SetTimer(None, 0, 200, Some(tick));
-        }
+        // Wake the UI thread immediately on any tray menu click instead of polling every 200 ms.
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(|event: MenuEvent| {
+            let id = event.id;
+            PENDING_MENU_IDS.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+            notify();
+        })));
+        notify();
         Ok(Tray)
     }
 }
 
-unsafe extern "system" fn tick(_: windows::Win32::Foundation::HWND, _: u32, _: usize, _: u32) {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            state.update();
-        }
-    });
-}
+static PENDING_MENU_IDS: Mutex<Vec<tray_icon::menu::MenuId>> = Mutex::new(Vec::new());
 
 impl State {
     fn update(&mut self) {
@@ -159,8 +230,9 @@ impl State {
             self.app_off.set_text(if self.app.is_empty() { "Uit in deze app".to_string() } else { format!("Uit in {}", self.app) });
             self.app_off.set_checked(config.app_disabled(&self.app));
         }
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            self.handle(event.id());
+        let ids: Vec<_> = std::mem::take(&mut *PENDING_MENU_IDS.lock().unwrap_or_else(|e| e.into_inner()));
+        for id in &ids {
+            self.handle(id);
         }
     }
 

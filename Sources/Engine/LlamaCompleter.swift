@@ -73,9 +73,28 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
     private var favored: [String: Double] = [:]
     private var strength: Float = 0
     private var bias: [llama_token: Float] = [:]
+    /// Reusable C buffer for `llama_token_to_piece` (used only on `queue`), avoiding per-token heap allocations.
+    private var pieceBuffer = [CChar](repeating: 0, count: 64)
+    private var spellingReady = false
     /// Every token's bytes, by their first bytes, read once per model: a word the model did not see coming is spelled from
     /// the whole vocabulary (see `healed`), searching only the tokens that start with the word's first bytes.
-    private lazy var spelling = TokenPieces(count: self.vocabSize) { self.piece(llama_token($0)) }
+    private lazy var spelling: TokenPieces = {
+        var buffer = [CChar](repeating: 0, count: 64)
+        let built = TokenPieces(count: self.vocabSize) { index, sink in
+            var length = llama_token_to_piece(self.vocab, llama_token(index), &buffer, Int32(buffer.count), 0, false)
+            if length < 0 {
+                buffer = [CChar](repeating: 0, count: Int(-length))
+                length = llama_token_to_piece(self.vocab, llama_token(index), &buffer, Int32(buffer.count), 0, false)
+            }
+            let count = Int(max(length, 0))
+            buffer.withUnsafeBytes { raw in
+                let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                sink(UnsafeBufferPointer(start: base, count: count))
+            }
+        }
+        self.spellingReady = true
+        return built
+    }()
 
     /// The longest prompt, in tokens.
     static let contextLength: UInt32 = 4_096
@@ -153,7 +172,10 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
                 }
                 var params = llama_context_default_params()
                 params.n_ctx = cacheLength
-                params.n_batch = contextLength
+                // Every decode passes at most `readChunk` tokens (`llama_batch_init(readChunk, 0, 1)`), so sizing
+                // `n_batch` / `n_ubatch` to `readChunk` avoids allocating 4096-token Metal compute scratchpads.
+                params.n_batch = UInt32(Self.readChunk)
+                params.n_ubatch = UInt32(Self.readChunk)
                 // One sequence per field slot, in one cache: a field's slot only takes the room its prompt needs.
                 params.n_seq_max = fieldSlots + branchCount
                 params.kv_unified = true
@@ -166,17 +188,18 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
                 params.n_threads = threads
                 params.n_threads_batch = threads
                 // The cache in 8-bit instead of 16: half the memory (a few hundred MB for a full 8 192-token cache) for a
-                // difference in the predictions too small to measure. A quantized cache needs flash attention; where a
-                // context with both does not start, the model runs with the default 16-bit cache instead.
-                // Not for heads wider than 256 (Gemma 4's global layers have 512): Metal's flash attention then asks for
-                // more threadgroup memory than the GPU has (36 KB of 32), which Xcode stops on and a release build may
-                // compute wrongly.
+                // difference in the predictions too small to measure. Quantizing V needs flash attention; where heads are
+                // wider than 256 (Gemma 4's global layers have 512), Metal's flash attention asks for more threadgroup
+                // memory than the GPU has (36 KB of 32), so try 8-bit K alone before falling back to full 16-bit.
                 var compact = params
                 compact.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED
                 compact.type_k = GGML_TYPE_Q8_0
                 compact.type_v = GGML_TYPE_Q8_0
+                var compactK = params
+                compactK.type_k = GGML_TYPE_Q8_0
                 let fitsFlashAttention = (Self.attentionHeadSize(of: model) ?? 0) <= Self.maxFlashAttentionHeadSize
-                let context = (fitsFlashAttention ? llama_init_from_model(model, compact) : nil) ?? llama_init_from_model(model, params)
+                let context = (fitsFlashAttention ? llama_init_from_model(model, compact) : llama_init_from_model(model, compactK))
+                    ?? llama_init_from_model(model, params)
                 guard let context else {
                     llama_model_free(model)
                     return continuation.resume(throwing: TabwiseError(tr("autocomplete.error.memory")))
@@ -514,13 +537,13 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
         }
         guard !isCancelled(), let length = prime(prompt, reserve: options.maxTokens + 8, isCancelled: isCancelled),
               let logits = llama_get_logits_ith(context, -1) else { return (nil, []) }
-        let (mainToken, mainProbability) = mostLikely(logits)
+        let (mainToken, mainProbability, mainMaximum, mainSum) = mostLikelyWithStats(logits)
         let mainText = String(decoding: piece(mainToken), as: UTF8.self).trimmingCharacters(in: .whitespaces)
         var sequences = [Sequence(seq: seq, token: mainToken)]
         var firsts: [Float] = [mainProbability]
         let others = min(options.candidates, candidateLimit) - 1
         if !needsCheckpoints, others > 0 {
-            let starts = firstChoices(logits).filter { choice in
+            let starts = firstChoices(logits, maximum: mainMaximum, sum: mainSum).filter { choice in
                 let text = String(decoding: piece(choice.token), as: UTF8.self).trimmingCharacters(in: .whitespaces)
                 // One that only spells the greedy word differently goes the same way. A greedy start that is only a space or
                 // a line break says nothing about the others.
@@ -621,9 +644,8 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
     }
 
     /// The most likely tokens to start with, with their probabilities (softmax over all tokens).
-    private func firstChoices(_ logits: UnsafeMutablePointer<Float>) -> [(token: llama_token, probability: Float)] {
-        let (_, maximum, sum) = sampler.maximum(logits)
-        return topTokens(logits, count: Int(Self.branchCount) + 2).compactMap { token in
+    private func firstChoices(_ logits: UnsafeMutablePointer<Float>, maximum: Float, sum: Float) -> [(token: llama_token, probability: Float)] {
+        topTokens(logits, count: Int(Self.branchCount) + 2).compactMap { token in
             let probability = exp(logits[Int(token)] - maximum) / sum
             guard probability >= Self.minBranchProbability, !llama_vocab_is_eog(vocab, token), !llama_vocab_is_control(vocab, token) else { return nil }
             return (token, probability)
@@ -774,33 +796,44 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
     ///   - special: add the model's start token (BOS) when it wants one.
     ///   - parse: read control-token text ("<start_of_turn>") as those tokens: only for the chat template's own text.
     private func tokenize(_ text: String, special: Bool, parse: Bool = false) -> [llama_token] {
-        let bytes = Array(text.utf8CString.dropLast())
-        guard !bytes.isEmpty else { return [] }
-        var capacity = Int32(bytes.count + 8)
-        var tokens = [llama_token](repeating: 0, count: Int(capacity))
-        var count = llama_tokenize(vocab, bytes, Int32(bytes.count), &tokens, capacity, special, parse)
-        if count < 0 {
-            capacity = -count
-            tokens = [llama_token](repeating: 0, count: Int(capacity))
-            count = llama_tokenize(vocab, bytes, Int32(bytes.count), &tokens, capacity, special, parse)
+        let byteCount = text.utf8.count
+        guard byteCount > 0 else { return [] }
+        return text.withCString { cString in
+            var capacity = Int32(byteCount + 8)
+            var tokens = [llama_token](repeating: 0, count: Int(capacity))
+            var count = llama_tokenize(vocab, cString, Int32(byteCount), &tokens, capacity, special, parse)
+            if count < 0 {
+                capacity = -count
+                tokens = [llama_token](repeating: 0, count: Int(capacity))
+                count = llama_tokenize(vocab, cString, Int32(byteCount), &tokens, capacity, special, parse)
+            }
+            guard count > 0 else { return [] }
+            tokens.removeSubrange(Int(count)..<tokens.count)
+            return tokens
         }
-        return count > 0 ? Array(tokens.prefix(Int(count))) : []
     }
 
     private func piece(_ token: llama_token) -> [UInt8] {
-        var capacity: Int32 = 64
-        var buffer = [CChar](repeating: 0, count: Int(capacity))
-        var length = llama_token_to_piece(vocab, token, &buffer, capacity, 0, false)
-        if length < 0 {
-            capacity = -length
-            buffer = [CChar](repeating: 0, count: Int(capacity))
-            length = llama_token_to_piece(vocab, token, &buffer, capacity, 0, false)
+        let index = Int(token)
+        if spellingReady, index >= 0, index < spelling.count {
+            return Array(spelling[index])
         }
-        return buffer.prefix(Int(max(length, 0))).map { UInt8(bitPattern: $0) }
+        var length = llama_token_to_piece(vocab, token, &pieceBuffer, Int32(pieceBuffer.count), 0, false)
+        if length < 0 {
+            pieceBuffer = [CChar](repeating: 0, count: Int(-length))
+            length = llama_token_to_piece(vocab, token, &pieceBuffer, Int32(pieceBuffer.count), 0, false)
+        }
+        let count = Int(max(length, 0))
+        return pieceBuffer.withUnsafeBytes { Array($0.prefix(count)) }
     }
 
     /// The most likely token after the word bonus, with its probability before the bonus (softmax over all tokens).
     private func mostLikely(_ logits: UnsafeMutablePointer<Float>) -> (llama_token, Float) {
+        let (token, probability, _, _) = mostLikelyWithStats(logits)
+        return (token, probability)
+    }
+
+    private func mostLikelyWithStats(_ logits: UnsafeMutablePointer<Float>) -> (llama_token, Float, Float, Float) {
         let (index, maximum, sum) = sampler.maximum(logits)
         var best = index
         var score = maximum
@@ -808,7 +841,7 @@ final class LlamaCompleter: CompletionEngine, @unchecked Sendable {
             score = logits[Int(token)] + bonus
             best = Int(token)
         }
-        return (llama_token(best), exp(logits[best] - maximum) / sum)
+        return (llama_token(best), exp(logits[best] - maximum) / sum, maximum, sum)
     }
 
     /// The `count` highest logits, highest first (see `CompletionSampler.top`).

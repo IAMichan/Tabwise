@@ -23,20 +23,26 @@ struct CompletionSamples: Codable, Equatable {
     var minPromptLength = 40
 
     /// Text that only extends the last sample of the same app (still typing in that field) replaces it.
+    /// Returns true when `samples` changed.
     /// - Parameter context: what was around the field, see `contextWords`.
-    mutating func add(_ text: String, app: String, context: String? = nil, date: Date = Date()) {
+    @discardableResult
+    mutating func add(_ text: String, app: String, context: String? = nil, date: Date = Date()) -> Bool {
         let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(maxLength))
-        guard trimmed.count >= minLength else { return }
+        guard trimmed.count >= minLength else { return false }
         let context = context.flatMap { $0.isEmpty ? nil : $0 }
         if let index = samples.lastIndex(where: { $0.app == app }),
            trimmed.hasPrefix(samples[index].text) || samples[index].text.hasPrefix(trimmed) {
             if trimmed.count >= samples[index].text.count {
-                samples[index] = Sample(app: app, text: trimmed, date: date, context: context ?? samples[index].context)
+                let updated = Sample(app: app, text: trimmed, date: date, context: context ?? samples[index].context)
+                guard updated != samples[index] else { return false }
+                samples[index] = updated
+                return true
             }
-            return
+            return false
         }
         samples.append(Sample(app: app, text: trimmed, date: date, context: context))
         if samples.count > capacity { samples.removeFirst(samples.count - capacity) }
+        return true
     }
 
     mutating func removeAll() { samples.removeAll() }
@@ -52,16 +58,45 @@ struct CompletionSamples: Codable, Equatable {
     /// `CompletionContext.topic`) first, then this app's newest. Another app's writing only comes along when it shares words
     /// with the topic: a work mail next to a chat with a friend, or another language, makes the model write the wrong thing.
     /// A sample the text in the field already holds (`excluding`) is left out: the model would copy it.
+    /// Bounded in-memory cache of `MemoryText.tokens(sample.text)` so `relevant()` does not re-fold and re-stem up to
+    /// 800 samples every time a field context is built.
+    private final class TokenBox: NSObject {
+        let tokens: Set<String>
+        init(_ tokens: Set<String>) { self.tokens = tokens }
+    }
+    private static let tokenCache: NSCache<NSString, TokenBox> = {
+        let cache = NSCache<NSString, TokenBox>()
+        cache.countLimit = 1_000
+        return cache
+    }()
+
+    private static func cachedTokens(for text: String) -> Set<String> {
+        let key = text as NSString
+        if let box = tokenCache.object(forKey: key) { return box.tokens }
+        let tokens = MemoryText.tokens(text)
+        tokenCache.setObject(TokenBox(tokens), forKey: key)
+        return tokens
+    }
+
     func relevant(for app: String, about topic: String = "", excluding own: String = "", limit: Int = 3) -> [String] {
         let wanted = MemoryText.tokens(topic)
         let field = own.lowercased()
         var scored: [(score: Double, index: Int)] = []
         for (index, sample) in samples.enumerated() where sample.text.count >= minPromptLength {
-            if !field.isEmpty, field.contains(sample.text.prefix(80).lowercased()) { continue }
-            var words = wanted.isEmpty ? [] : MemoryText.tokens(sample.text)
-            if !wanted.isEmpty, let context = sample.context { words.formUnion(context.split(separator: " ").map(String.init)) }
-            let shared = words.intersection(wanted).count
             let sameApp = sample.app == app
+            if !sameApp && wanted.isEmpty { continue }
+            if !field.isEmpty, field.contains(sample.text.prefix(80).lowercased()) { continue }
+            var shared = 0
+            if !wanted.isEmpty {
+                let textTokens = Self.cachedTokens(for: sample.text)
+                for token in wanted {
+                    if textTokens.contains(token) {
+                        shared += 1
+                    } else if let context = sample.context, context.split(separator: " ").contains(Substring(token)) {
+                        shared += 1
+                    }
+                }
+            }
             guard sameApp || shared >= Self.sharedWordsFromOtherApps else { continue }
             // Newer writing breaks a tie: 0 for the oldest, up to 1 for the newest.
             let recency = Double(index + 1) / Double(samples.count)

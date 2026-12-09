@@ -29,6 +29,7 @@ const LOOK: Duration = Duration::from_secs(30);
 pub struct Updates {
     waiting: Mutex<Option<Update>>,
     installing: AtomicBool,
+    watching: AtomicBool,
 }
 
 impl Updates {
@@ -78,17 +79,30 @@ async fn check(app: &AppHandle) {
 }
 
 /// Installs the waiting update once the PC has been left alone for `QUIET`, while installing by itself is on. Stops
-/// when the update is gone (installed from the tray, or the setting turned off).
+/// when the update is gone (installed from the tray, or the setting turned off). At most one watcher runs at a time.
 fn install_when_quiet(app: AppHandle) {
+    if !app.state::<AppState>().settings().install_updates {
+        return;
+    }
+    if app.state::<Updates>().watching.swap(true, Ordering::AcqRel) {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
+        struct Guard(AppHandle);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.state::<Updates>().watching.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard(app.clone());
         loop {
             tokio::time::sleep(LOOK).await;
             let updates = app.state::<Updates>();
-            if updates.installing.load(Ordering::Relaxed) || updates.waiting_version().is_none() {
+            if updates.installing.load(Ordering::Relaxed)
+                || updates.waiting_version().is_none()
+                || !app.state::<AppState>().settings().install_updates
+            {
                 return;
-            }
-            if !app.state::<AppState>().settings().install_updates {
-                continue;
             }
             if idle().is_some_and(|idle| idle >= QUIET) {
                 install(&app);

@@ -9,7 +9,7 @@ mod hook;
 mod overlay;
 mod tray;
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 use tabwise_engine::{log, Engine};
 use windows::core::w;
@@ -34,13 +34,13 @@ pub enum Event {
     /// The worker's answer for request `generation`.
     Result {
         generation: u64,
-        read: Box<field::Read>,
+        read: Arc<field::Read>,
         text: Option<String>,
     },
     /// The answer so far, while the model is still writing (whole words only).
     Partial {
         generation: u64,
-        read: Box<field::Read>,
+        read: Arc<field::Read>,
         text: String,
     },
     /// Settings changed from the tray.

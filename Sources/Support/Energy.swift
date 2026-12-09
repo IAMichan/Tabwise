@@ -28,32 +28,33 @@ struct EnergySignals: Equatable {
     }
 }
 
-/// Keeps the Mac's power signals for autocomplete: read again every thirty seconds and the moment macOS announces a
-/// change (the charger, Low Power Mode, the thermal state). Only a changed reading is published.
+/// Keeps the Mac's power signals for autocomplete: updated the moment macOS announces a change (the charger,
+/// Low Power Mode, the thermal state, or waking from sleep). Only a changed reading is published.
 @MainActor
 final class EnergyMonitor: ObservableObject {
     static let shared = EnergyMonitor()
 
     @Published private(set) var signals = EnergySignals.current()
 
-    private var timer: Timer?
+    private var started = false
     private var observers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var powerSource: CFRunLoopSource?
 
     private init() {}
 
     /// Starts following the Mac. Safe to call more than once.
     func start() {
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
-            Task { @MainActor in EnergyMonitor.shared.refresh() }
-        }
-        timer?.tolerance = 5
+        guard !started else { return }
+        started = true
         for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
                 Task { @MainActor in EnergyMonitor.shared.refresh() }
             })
         }
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in EnergyMonitor.shared.refresh() }
+        })
         if let source = IOPSNotificationCreateRunLoopSource({ _ in
             Task { @MainActor in EnergyMonitor.shared.refresh() }
         }, nil)?.takeRetainedValue() {

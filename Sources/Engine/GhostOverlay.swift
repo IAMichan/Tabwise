@@ -11,10 +11,10 @@ import NaturalLanguage
 final class GhostOverlay {
     private let panel: NSPanel
     private let ghost = GhostTextView()
-    private let cardBackground = NSView()
-    private let cardLabel = NSTextField(labelWithString: "")
-    private let emojiBackground = NSVisualEffectView()
-    private let emojiGrid = EmojiGridView()
+    private var cardBackgroundView: NSView?
+    private var cardLabelView: NSTextField?
+    private var emojiBackgroundView: NSVisualEffectView?
+    private var emojiGridView: EmojiGridView?
     private let inset = CGSize(width: 7, height: 4)
 
     /// Where the ghost is now, to move it along as letters are typed or words taken.
@@ -32,20 +32,38 @@ final class GhostOverlay {
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        cardBackground.wantsLayer = true
-        cardBackground.layer?.cornerRadius = 6
-        cardBackground.layer?.borderWidth = 0.5
-        cardLabel.lineBreakMode = .byClipping
-        cardBackground.addSubview(cardLabel)
-        emojiBackground.material = .popover
-        emojiBackground.blendingMode = .behindWindow
-        emojiBackground.state = .active
-        emojiBackground.wantsLayer = true
-        emojiBackground.layer?.cornerRadius = EmojiGridView.cornerRadius
-        emojiBackground.layer?.cornerCurve = .continuous
-        emojiBackground.layer?.masksToBounds = true
-        emojiBackground.layer?.borderWidth = 0.5
-        emojiBackground.addSubview(emojiGrid)
+    }
+
+    private func cardViews() -> (background: NSView, label: NSTextField) {
+        if let background = cardBackgroundView, let label = cardLabelView { return (background, label) }
+        let background = NSView()
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 6
+        background.layer?.borderWidth = 0.5
+        let label = NSTextField(labelWithString: "")
+        label.lineBreakMode = .byClipping
+        background.addSubview(label)
+        cardBackgroundView = background
+        cardLabelView = label
+        return (background, label)
+    }
+
+    private func emojiViews() -> (background: NSVisualEffectView, grid: EmojiGridView) {
+        if let background = emojiBackgroundView, let grid = emojiGridView { return (background, grid) }
+        let background = NSVisualEffectView()
+        background.material = .popover
+        background.blendingMode = .behindWindow
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = EmojiGridView.cornerRadius
+        background.layer?.cornerCurve = .continuous
+        background.layer?.masksToBounds = true
+        background.layer?.borderWidth = 0.5
+        let grid = EmojiGridView()
+        background.addSubview(grid)
+        emojiBackgroundView = background
+        emojiGridView = grid
+        return (background, grid)
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -118,13 +136,15 @@ final class GhostOverlay {
 
     private func draw(_ text: String) {
         guard let state = ghostState else { return }
-        ghost.text = NSAttributedString(string: text, attributes: [.font: state.font, .foregroundColor: state.color])
-        let size = ghost.text.size()
+        let attributed = NSAttributedString(string: text, attributes: [.font: state.font, .foregroundColor: state.color])
+        let size = attributed.size()
+        ghost.text = attributed
+        ghost.textSize = size
         let height = max(state.caret.height, ceil(size.height))
         ghost.frame = CGRect(x: 0, y: 0, width: ceil(size.width) + 2, height: height)
         ghost.needsDisplay = true
-        panel.hasShadow = false
-        panel.contentView = ghost
+        if panel.hasShadow { panel.hasShadow = false }
+        if panel.contentView !== ghost { panel.contentView = ghost }
         // Centred on the cursor's line, like the text it continues.
         let origin = CGPoint(x: state.caret.minX, y: state.caret.midY - height / 2 + state.verticalOffset)
         present(CGRect(origin: origin, size: ghost.frame.size))
@@ -133,6 +153,7 @@ final class GhostOverlay {
     /// A small card just below `anchor` (the cursor, a selection or the field): emoji, typo fixes, other words.
     func showCard(_ text: NSAttributedString, below anchor: CGRect) {
         ghostState = nil
+        let (cardBackground, cardLabel) = cardViews()
         cardLabel.maximumNumberOfLines = 0
         cardLabel.attributedStringValue = text
         cardBackground.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -141,8 +162,8 @@ final class GhostOverlay {
         let size = CGSize(width: fitting.width + inset.width * 2, height: fitting.height + inset.height * 2)
         cardLabel.frame = CGRect(x: inset.width, y: inset.height, width: fitting.width, height: fitting.height)
         cardBackground.frame = CGRect(origin: .zero, size: size)
-        panel.hasShadow = true
-        panel.contentView = cardBackground
+        if !panel.hasShadow { panel.hasShadow = true }
+        if panel.contentView !== cardBackground { panel.contentView = cardBackground }
         present(CGRect(origin: origin(for: size, below: anchor), size: size))
     }
 
@@ -150,12 +171,13 @@ final class GhostOverlay {
     /// accent tile, the numbers 1 to 9 in the row with the selection, and the selected one's name with the keys below.
     func showEmojiPicker(_ emoji: [String], selected: Int, columns: Int, name: String, hint: String, below anchor: CGRect) {
         ghostState = nil
+        let (emojiBackground, emojiGrid) = emojiViews()
         emojiGrid.update(emoji: emoji, selected: selected, columns: columns, name: name, hint: hint)
         let size = emojiGrid.frame.size
         emojiBackground.frame = CGRect(origin: .zero, size: size)
         emojiBackground.layer?.borderColor = NSColor.separatorColor.cgColor
-        panel.hasShadow = true
-        panel.contentView = emojiBackground
+        if !panel.hasShadow { panel.hasShadow = true }
+        if panel.contentView !== emojiBackground { panel.contentView = emojiBackground }
         present(CGRect(origin: origin(for: size, below: anchor), size: size))
         // The shadow follows the rounded corners, not the square panel.
         panel.invalidateShadow()
@@ -165,7 +187,8 @@ final class GhostOverlay {
     /// like `CGEvent.location`). The panel takes the click, so it stays out of the app; the key tap sees it too, and the
     /// controller checks it against these (see `CompletionKeyGate.emojiCell`).
     func emojiCells() -> [CGRect] {
-        guard panel.isVisible, panel.contentView === emojiBackground else { return [] }
+        guard panel.isVisible, let emojiBackground = emojiBackgroundView, let emojiGrid = emojiGridView,
+              panel.contentView === emojiBackground else { return [] }
         let frame = panel.frame
         // The grid counts from the panel's top left; global display coordinates from the main screen's top left.
         let top = (NSScreen.screens.first?.frame.height ?? 0) - frame.maxY
@@ -191,7 +214,7 @@ final class GhostOverlay {
 
     private func present(_ frame: CGRect) {
         // Only the picker is clicked on; the ghost and the cards let every click through to the app.
-        let picker = panel.contentView === emojiBackground
+        let picker = emojiBackgroundView != nil && panel.contentView === emojiBackgroundView
         if panel.ignoresMouseEvents == picker { panel.ignoresMouseEvents = !picker }
         panel.setFrame(frame, display: true)
         if !panel.isVisible { panel.orderFrontRegardless() }
@@ -281,13 +304,13 @@ private final class EmojiGridView: NSView {
 /// Draws one line of text, vertically centred, with nothing behind it.
 private final class GhostTextView: NSView {
     var text = NSAttributedString()
+    var textSize = CGSize.zero
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let size = text.size()
-        text.draw(at: CGPoint(x: 0, y: (bounds.height - size.height) / 2))
+        text.draw(at: CGPoint(x: 0, y: (bounds.height - textSize.height) / 2))
     }
 }
 
@@ -337,17 +360,35 @@ enum AutocompleteTypos {
         return suspect
     }
 
+    /// Bounded cache of `(word|languages) -> isUnknownStart`, avoiding repeated synchronous AppleSpell XPC round-trips
+    /// for common words and prefixes across keystrokes.
+    @MainActor private static let suspectCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 512
+        return cache
+    }()
+
     @MainActor private static func isUnknownStart(_ word: String, languages: [String]) -> Bool {
+        guard !languages.isEmpty else { return false }
+        let cacheKey = (word + "\0" + languages.joined(separator: ",")) as NSString
+        if let cached = suspectCache.object(forKey: cacheKey) { return cached.boolValue }
         let checker = NSSpellChecker.shared
-        guard !languages.isEmpty, !checker.hasLearnedWord(word) else { return false }
+        guard !checker.hasLearnedWord(word) else { return false }
         let range = NSRange(location: 0, length: (word as NSString).length)
         for language in languages {
             let miss = checker.checkSpelling(of: word, startingAt: 0, language: language, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
-            if miss.location == NSNotFound { return false }
+            if miss.location == NSNotFound {
+                suspectCache.setObject(NSNumber(value: false), forKey: cacheKey)
+                return false
+            }
             // The start of a longer word ("organisat" for "organisation") is not a typo yet.
             let completions = checker.completions(forPartialWordRange: range, in: word, language: language, inSpellDocumentWithTag: 0) ?? []
-            if !completions.isEmpty { return false }
+            if !completions.isEmpty {
+                suspectCache.setObject(NSNumber(value: false), forKey: cacheKey)
+                return false
+            }
         }
+        suspectCache.setObject(NSNumber(value: true), forKey: cacheKey)
         return true
     }
 
@@ -389,14 +430,18 @@ enum AutocompleteTypos {
 
     /// The text last looked at, and its languages.
     @MainActor private static var lastLanguages: (sample: String, languages: [String])?
+    @MainActor private static let recognizer = NLLanguageRecognizer()
+    @MainActor private static let availableSpellLanguages: [String] = NSSpellChecker.shared.availableLanguages
+    @MainActor private static let availableSpellLanguageSet: Set<String> = Set(availableSpellLanguages)
+    @MainActor private static let preferredSpellLanguages: [String] = Array(NSSpellChecker.shared.userPreferredLanguages.prefix(3))
 
     @MainActor private static func recognizedLanguages(of text: String) -> [String] {
-        let checker = NSSpellChecker.shared
-        let available = checker.availableLanguages
+        let available = availableSpellLanguages
         func match(_ code: String) -> String? {
-            available.first { $0 == code } ?? available.first { $0.hasPrefix(code + "_") || $0.hasPrefix(code + "-") }
+            if availableSpellLanguageSet.contains(code) { return code }
+            return available.first { $0.hasPrefix(code + "_") || $0.hasPrefix(code + "-") }
         }
-        let recognizer = NLLanguageRecognizer()
+        recognizer.reset()
         recognizer.processString(text)
         let hypotheses = recognizer.languageHypotheses(withMaximum: 3).sorted { $0.value > $1.value }
         if let (code, confidence) = hypotheses.first, confidence > 0.75, let language = match(code.rawValue) { return [language] }
@@ -404,7 +449,7 @@ enum AutocompleteTypos {
         for (code, confidence) in hypotheses where confidence > 0.2 {
             if let language = match(code.rawValue), !result.contains(language) { result.append(language) }
         }
-        for language in checker.userPreferredLanguages.prefix(3) where !result.contains(language) && available.contains(language) {
+        for language in preferredSpellLanguages where !result.contains(language) && availableSpellLanguageSet.contains(language) {
             result.append(language)
         }
         return result

@@ -6,6 +6,7 @@
 //! not there: Tab still indents, moves focus, and so on.
 
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tabwise_engine::suggest::{AcceptOptions, CompletionSuggestion};
@@ -19,12 +20,12 @@ struct Shown {
     suggestion: CompletionSuggestion,
     /// The text before the cursor that the suggestion goes on from.
     before: String,
-    read: Read,
+    read: Arc<Read>,
 }
 
 struct Job {
     generation: u64,
-    read: Read,
+    read: Arc<Read>,
     continuing: bool,
 }
 
@@ -45,10 +46,9 @@ fn worker(engine: Engine, jobs: Receiver<Job>, results: Sender<Event>) {
             job = newer;
         }
         let text = engine.suggest_with(&job.read.field, job.continuing, &mut |partial| {
-            let _ =
-                results.send(Event::Partial { generation: job.generation, read: Box::new(job.read.clone()), text: partial.to_string() });
+            let _ = results.send(Event::Partial { generation: job.generation, read: job.read.clone(), text: partial.to_string() });
         });
-        let _ = results.send(Event::Result { generation: job.generation, read: Box::new(job.read), text });
+        let _ = results.send(Event::Result { generation: job.generation, read: job.read, text });
     }
 }
 
@@ -173,7 +173,7 @@ struct Controller {
     /// The text the running request goes on from, and a newer read waiting for its answer: typing on while the model
     /// writes does not throw its answer away; it is shown if the typed letters fit it.
     in_flight: Option<String>,
-    pending: Option<Read>,
+    pending: Option<Arc<Read>>,
 }
 
 impl Controller {
@@ -224,7 +224,8 @@ impl Controller {
                 Ok(Event::Partial { generation, read, text }) => {
                     // Shown as it grows, unless a key or a newer read is waiting (the final answer handles those).
                     if generation == self.generation && self.due.is_none() && self.pending.is_none() {
-                        self.offer(Shown { suggestion: CompletionSuggestion::new(text), before: read.field.before.clone(), read: *read });
+                        let before = read.field.before.clone();
+                        self.offer(Shown { suggestion: CompletionSuggestion::new(text), before, read });
                     }
                 }
                 Ok(Event::Result { generation, read, text }) => {
@@ -245,7 +246,8 @@ impl Controller {
                         }
                         continue;
                     };
-                    let mut shown = Shown { suggestion: CompletionSuggestion::new(text), before: read.field.before.clone(), read: *read };
+                    let before = read.field.before.clone();
+                    let mut shown = Shown { suggestion: CompletionSuggestion::new(text), before, read };
                     if self.due.is_some() {
                         // Another key is being read: `on_read` checks whether this answer still fits.
                         self.shown = Some(shown);
@@ -280,30 +282,33 @@ impl Controller {
                 self.due = None;
                 self.on_read();
             }
-            if last_refresh.elapsed() > Duration::from_secs(1) {
+            if last_refresh.elapsed() > Duration::from_secs(2) {
                 last_refresh = Instant::now();
-                let before = self.engine.config();
-                self.engine.refresh_config();
-                let after = self.engine.config();
-                if before.accept_word != after.accept_word || before.accept_all != after.accept_all {
+                if self.engine.refresh_config() {
+                    let after = self.engine.config();
                     hook::set_keys(&after.accept_word, &after.accept_all);
+                    if !after.enabled {
+                        self.clear();
+                    }
                 }
             }
         }
     }
 
     fn on_read(&mut self) {
-        let read = match field::read() {
-            Ok(read) => read,
+        let config = self.engine.config();
+        let read = match field::read(&config) {
+            Ok(read) => Arc::new(read),
             Err(skip) => {
-                log!("read: skipped ({skip:?})");
+                if tabwise_engine::log::debug_enabled() {
+                    log!("read: skipped ({skip:?})");
+                }
                 self.shown = None;
                 self.last_before = None;
                 self.hide();
                 return;
             }
         };
-        *super::tray::LAST_APP.lock().unwrap_or_else(|e| e.into_inner()) = read.field.app.clone();
         // Chromium, Electron and Office update what UI Automation sees a little after the key: still the text from
         // before the key means the app has not caught up yet, so look again shortly.
         if self.retries < 3 && self.key_before.as_deref() == Some(read.field.before.as_str()) {
@@ -348,8 +353,9 @@ impl Controller {
     /// one is fitted to where the cursor is now; one that no longer fits leaves the screen as it is.
     fn offer(&mut self, mut next: Shown) {
         if let Some(current) = self.shown.as_ref() {
-            let (current_before, current_read) = (current.before.clone(), current.read.clone());
-            if current_before != next.before {
+            let current_read = current.read.clone();
+            if current.before != next.before {
+                let current_before = current.before.clone();
                 match fit(&mut next, &current_before) {
                     Fit::Same | Fit::TypedAlong => next.read = current_read,
                     _ => return,
@@ -365,13 +371,13 @@ impl Controller {
         }
     }
 
-    fn request_if_wanted(&mut self, read: Read) {
+    fn request_if_wanted(&mut self, read: Arc<Read>) {
         if self.engine.wants(&read.field) && read.caret.is_some() {
             self.request(read);
         }
     }
 
-    fn request(&mut self, read: Read) {
+    fn request(&mut self, read: Arc<Read>) {
         self.engine.cancel();
         self.generation += 1;
         self.in_flight = Some(read.field.before.clone());
@@ -394,10 +400,9 @@ impl Controller {
             self.pass_key_on(all);
             return;
         };
-        // Check the field first: never type a suggestion that no longer fits where the cursor is. The hook only sends
-        // an accept while nothing was typed or clicked since the suggestion appeared, so a difference in spaces or
-        // invisible characters alone (Chromium and Electron report those differently from read to read) is no reason.
-        if let Ok(read) = field::read() {
+        // Check the field first (lightweight before-only read: skips bounds/after/caret/font IPCs on the Tab latency path).
+        let config = self.engine.config();
+        if let Ok(read) = field::read_before_only(&config) {
             match fit(&mut shown, &read.field.before) {
                 Fit::Same | Fit::TypedAlong | Fit::Behind => {}
                 Fit::No if read.field.app == shown.read.field.app && same_but_spaces(&read.field.before, &shown.before) => {}
@@ -439,12 +444,12 @@ impl Controller {
         // Move the ghost along right away; the field is read again to place it exactly.
         if let Some(mut caret) = shown.read.caret {
             caret.x += overlay::text_width(&chunk, shown.read.font.as_ref(), caret.height);
-            let mut read = shown.read.clone();
+            let mut read = (*shown.read).clone();
             read.caret = Some(caret);
             if let Some(g) = ghost(&shown, &read) {
                 overlay::show(Some(g));
             }
-            shown.read = read;
+            shown.read = Arc::new(read);
         }
         hook::arm(true);
         self.shown = Some(shown);
@@ -457,7 +462,7 @@ mod tests {
     use super::*;
 
     fn shown(before: &str, text: &str) -> Shown {
-        Shown { suggestion: CompletionSuggestion::new(text), before: before.into(), read: Read::default() }
+        Shown { suggestion: CompletionSuggestion::new(text), before: before.into(), read: Arc::new(Read::default()) }
     }
 
     #[test]

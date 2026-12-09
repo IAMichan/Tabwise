@@ -31,8 +31,11 @@ struct SettingsWindow: View {
     }
 
     private static var window: NSWindow?
+    private static var closeObserver: NSObjectProtocol?
 
     /// Shows the window and brings the app forward (a menu bar app has no Dock icon to click).
+    /// When closed, the window and its SwiftUI view hierarchy are released so background permission/UI timers and
+    /// SwiftUI observations do not stay active in a menu bar app.
     @MainActor
     static func open() {
         if window == nil {
@@ -42,11 +45,28 @@ struct SettingsWindow: View {
             made.setContentSize(NSSize(width: 820, height: 640))
             made.isReleasedWhenClosed = false
             made.setFrameAutosaveName("Settings")
-            made.center()
+            if !made.setFrameUsingName("Settings") {
+                made.center()
+            }
             window = made
+            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: made, queue: .main) { _ in
+                Task { @MainActor in
+                    SettingsWindow.teardown()
+                }
+            }
         }
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    @MainActor
+    private static func teardown() {
+        if let observer = closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            closeObserver = nil
+        }
+        window?.contentViewController = nil
+        window = nil
     }
 }
 

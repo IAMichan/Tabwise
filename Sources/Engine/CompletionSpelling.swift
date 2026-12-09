@@ -49,7 +49,21 @@ enum CompletionSpelling {
 
     /// The habit `text` shows: per family, the variant it uses when it uses only one of them.
     static func habit(in text: String) -> Habit {
-        habit(words: words(in: text).map { ($0.lowercased(), 1) })
+        habit(inTexts: CollectionOfOne(text))
+    }
+
+    /// Streams multiple texts into one spelling habit without concatenating them into a multi-megabyte string.
+    static func habit<S: Sequence>(inTexts texts: S) -> Habit where S.Element == String {
+        var counts: [Family: (british: Int, american: Int)] = [:]
+        for text in texts {
+            for word in text.split(whereSeparator: { !$0.isLetter }) where word.count >= 4 {
+                guard let (pair, variant) = lookup[word.lowercased()] else { continue }
+                var tally = counts[pair.family] ?? (0, 0)
+                if variant == .british { tally.british += 1 } else { tally.american += 1 }
+                counts[pair.family] = tally
+            }
+        }
+        return finish(counts)
     }
 
     /// The same from counted words (the vocabulary of the user's writing samples): per family, the variant written clearly
@@ -62,6 +76,10 @@ enum CompletionSpelling {
             if variant == .british { tally.british += count } else { tally.american += count }
             counts[pair.family] = tally
         }
+        return finish(counts)
+    }
+
+    private static func finish(_ counts: [Family: (british: Int, american: Int)]) -> Habit {
         var habit = Habit()
         for (family, tally) in counts {
             if tally.british > 0, tally.american * 4 <= tally.british { habit.families[family] = .british }

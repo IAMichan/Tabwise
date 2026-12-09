@@ -105,4 +105,7 @@ pub trait TextInput: Send + Sync {
     fn prepare_overlay(&self, _handle: isize) {}
     /// Shows the overlay at a place in physical pixels without taking the focus, or hides it.
     fn place_overlay(&self, _handle: isize, _rect: Option<ScreenRect>) {}
+    /// Optional predicate checked before expensive UI Automation calls: when it returns `false` for an app id
+    /// (e.g. a disabled app, IDE, or terminal), `focused_field` skips UIA immediately.
+    fn set_app_filter(&self, _allowed: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>) {}
 }

@@ -5,7 +5,6 @@
   import { tr } from "../lib/i18n.svelte";
 
   let ghost = $state<GhostEvent | null>(null);
-  const ratio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
 
   $effect(() => {
     document.body.classList.add("bar");
@@ -15,8 +14,10 @@
     };
   });
 
-  // The caret height is in physical pixels; the font is a little smaller than the line.
-  const fontSize = $derived(ghost?.kind === "text" ? Math.max(9, (ghost.caretHeight * 0.78) / ratio) : 13);
+  // The caret height is in physical pixels; read devicePixelRatio on each update for per-monitor DPI changes.
+  const fontSize = $derived(
+    ghost?.kind === "text" ? Math.max(9, (ghost.caretHeight * 0.78) / (typeof window === "undefined" ? 1 : window.devicePixelRatio || 1)) : 13,
+  );
   const selectedName = $derived(ghost?.kind === "picker" ? (ghost.choices[ghost.selected]?.name ?? "") : "");
 </script>
 

@@ -11,6 +11,8 @@ struct CompletionSampler {
     private var mask: [Float]
     /// 0, 1, 2 … as floats, to pick indices out with a mask (exact up to 2^24).
     private var ramp: [Float]
+    private var topIndices: [Float] = []
+    private var topValues: [Float] = []
 
     init(vocabularySize: Int) {
         self.vocabularySize = vocabularySize
@@ -71,13 +73,18 @@ struct CompletionSampler {
                 found = Int((total / 4).rounded())
             }
             if found >= k || margin >= 128 || found == vocabularySize {
-                var indices = [Float](repeating: 0, count: found)
-                var values = [Float](repeating: 0, count: found)
+                if topIndices.count < found {
+                    topIndices = [Float](repeating: 0, count: found)
+                    topValues = [Float](repeating: 0, count: found)
+                }
                 // The length is the input's: the output gets one value per nonzero mask entry, `found` in all.
-                vDSP_vcmprs(ramp, 1, mask, 1, &indices, 1, count)
-                vDSP_vcmprs(logits, 1, mask, 1, &values, 1, count)
-                let ranked = zip(indices, values).sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
-                return ranked.prefix(k).map { Int($0.0) }
+                vDSP_vcmprs(ramp, 1, mask, 1, &topIndices, 1, count)
+                vDSP_vcmprs(logits, 1, mask, 1, &topValues, 1, count)
+                let ranked = (0..<found).sorted {
+                    let a = topValues[$0], b = topValues[$1]
+                    return a != b ? a > b : topIndices[$0] < topIndices[$1]
+                }
+                return ranked.prefix(k).map { Int(topIndices[$0]) }
             }
             margin *= 2
         }

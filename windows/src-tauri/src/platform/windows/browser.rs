@@ -1,21 +1,63 @@
 //! The website being typed on, for per-website rules: the host of the active tab, read from the browser window
 //! through UI Automation (the part of Nook's Windows browser reader autocomplete uses).
 
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
 use autocomplete_core::autocomplete::prefs::clean_site;
 use autocomplete_core::browser::{match_browser, normalize_url};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 
+struct SiteCache {
+    hwnd: isize,
+    title: String,
+    site: Option<String>,
+    at: Instant,
+}
+
+thread_local! {
+    static CACHE: RefCell<Option<SiteCache>> = const { RefCell::new(None) };
+}
+
 /// Host name of the active tab in a browser window (e.g. `"mail.google.com"`). Returns `None` immediately for apps
-/// that are not browsers, so normal typing pays no UI Automation cost.
-pub(super) fn focused_site(auto: &IUIAutomation, hwnd: HWND, exe: &str) -> Option<String> {
+/// that are not browsers, caches per `(hwnd, window_title)` for 3 s, and walks up from `focused` before falling back
+/// to expensive full-window descendant tree walks.
+pub(super) fn focused_site(
+    auto: &IUIAutomation,
+    hwnd: HWND,
+    exe: &str,
+    window_title: &str,
+    focused: &IUIAutomationElement,
+) -> Option<String> {
     match_browser(exe)?;
-    unsafe {
-        let root = auto.ElementFromHandle(hwnd).ok()?;
-        if let Ok(doc_cond) = auto.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0)) {
-            if let Ok(doc) = root.FindFirst(TreeScope_Descendants, &doc_cond) {
-                if let Ok(pattern) = doc.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+    let hwnd_key = hwnd.0 as isize;
+    let cached = CACHE.with(|cell| {
+        let guard = cell.borrow();
+        guard
+            .as_ref()
+            .filter(|c| c.hwnd == hwnd_key && c.title == window_title && c.at.elapsed() < Duration::from_secs(3))
+            .map(|c| c.site.clone())
+    });
+    if let Some(site) = cached {
+        return site;
+    }
+
+    let site = unsafe { query_site(auto, hwnd, focused) };
+    CACHE.with(|cell| {
+        *cell.borrow_mut() = Some(SiteCache { hwnd: hwnd_key, title: window_title.to_string(), site: site.clone(), at: Instant::now() });
+    });
+    site
+}
+
+unsafe fn query_site(auto: &IUIAutomation, hwnd: HWND, focused: &IUIAutomationElement) -> Option<String> {
+    // Fast path: walk UP from the focused element to its enclosing Document (O(depth) ~ 5–15 hops vs walking 10k DOM nodes).
+    if let Ok(walker) = auto.ControlViewWalker() {
+        let mut current = focused.clone();
+        for _ in 0..32 {
+            if current.CurrentControlType().ok() == Some(UIA_DocumentControlTypeId) {
+                if let Ok(pattern) = current.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
                     if let Ok(val) = pattern.CurrentValue() {
                         let url = normalize_url(&val.to_string());
                         if let Some(host) = clean_site(&url) {
@@ -23,11 +65,28 @@ pub(super) fn focused_site(auto: &IUIAutomation, hwnd: HWND, exe: &str) -> Optio
                         }
                     }
                 }
+                break;
+            }
+            let Ok(parent) = walker.GetParentElement(&current) else { break };
+            current = parent;
+        }
+    }
+
+    let root = auto.ElementFromHandle(hwnd).ok()?;
+    if let Ok(doc_cond) = auto.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0)) {
+        if let Ok(doc) = root.FindFirst(TreeScope_Descendants, &doc_cond) {
+            if let Ok(pattern) = doc.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+                if let Ok(val) = pattern.CurrentValue() {
+                    let url = normalize_url(&val.to_string());
+                    if let Some(host) = clean_site(&url) {
+                        return Some(host);
+                    }
+                }
             }
         }
-        let url = read_address_bar_url(auto, &root);
-        clean_site(&url)
     }
+    let url = read_address_bar_url(auto, &root);
+    clean_site(&url)
 }
 
 unsafe fn read_address_bar_url(auto: &IUIAutomation, root: &IUIAutomationElement) -> String {

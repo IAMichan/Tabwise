@@ -207,17 +207,23 @@ fn emoticon_emoji(text: &str) -> Option<&'static str> {
 }
 
 /// The emoticon just typed at the end of `text`, with its emoji: it starts a word (so "http://" or "10:30" are not one)
-/// and nothing follows it yet.
+/// and nothing follows it yet. Only inspects the trailing 5 characters on the stack (no heap allocation).
 pub fn emoticon(text: &str) -> Option<(String, &'static str)> {
-    let chars: Vec<char> = text.chars().collect();
+    let mut tail = [(0usize, '\0'); 5];
+    let mut count = 0usize;
+    for (idx, ch) in text.char_indices().rev().take(5) {
+        tail[count] = (idx, ch);
+        count += 1;
+    }
     for length in (2..=4).rev() {
-        if chars.len() < length {
+        if count < length {
             continue;
         }
-        let candidate: String = chars[chars.len() - length..].iter().collect();
-        let Some(emoji) = emoticon_emoji(&candidate) else { continue };
-        if chars.len() == length || chars[chars.len() - length - 1].is_whitespace() {
-            return Some((candidate, emoji));
+        let start = tail[length - 1].0;
+        let candidate = &text[start..];
+        let Some(emoji) = emoticon_emoji(candidate) else { continue };
+        if count == length || tail[length].1.is_whitespace() {
+            return Some((candidate.to_string(), emoji));
         }
     }
     None

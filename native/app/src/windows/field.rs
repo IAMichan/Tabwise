@@ -6,9 +6,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
+use tabwise_engine::config::Config;
 use tabwise_engine::Field;
-use windows::core::{BOOL, BSTR, HSTRING, PWSTR};
+use windows::core::{Interface, BOOL, BSTR, HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -32,8 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::hook::MARKER;
 
-const BEFORE_LIMIT: i32 = 4_000;
-const AFTER_LIMIT: i32 = 200;
+const AFTER_LIMIT: i32 = 48;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
@@ -75,16 +76,30 @@ pub fn com() {
 }
 
 thread_local! {
-    static AUTOMATION: RefCell<Option<IUIAutomation>> = const { RefCell::new(None) };
+    static AUTOMATION: RefCell<Option<(IUIAutomation, IUIAutomationCacheRequest)>> = const { RefCell::new(None) };
     static APPS: RefCell<HashMap<u32, String>> = RefCell::new(HashMap::new());
 }
 
-fn automation() -> Option<IUIAutomation> {
+fn automation() -> Option<(IUIAutomation, IUIAutomationCacheRequest)> {
     AUTOMATION.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.is_none() {
             com();
-            *slot = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
+            if let Ok(auto) = unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
+                if let Ok(req) = unsafe { auto.CreateCacheRequest() } {
+                    unsafe {
+                        let _ = req.AddProperty(UIA_IsPasswordPropertyId);
+                        let _ = req.AddProperty(UIA_ControlTypePropertyId);
+                        let _ = req.AddProperty(UIA_BoundingRectanglePropertyId);
+                        let _ = req.AddProperty(UIA_IsTextEditPatternAvailablePropertyId);
+                        let _ = req.AddProperty(UIA_ValueIsReadOnlyPropertyId);
+                        let _ = req.AddPattern(UIA_ValuePatternId);
+                        let _ = req.AddPattern(UIA_TextPattern2Id);
+                        let _ = req.AddPattern(UIA_TextPatternId);
+                    }
+                    *slot = Some((auto, req));
+                }
+            }
         }
         slot.clone()
     })
@@ -105,7 +120,7 @@ fn title(hwnd: HWND) -> String {
 fn exe_path(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = vec![0u16; 1024];
+        let mut buf = [0u16; 512];
         let mut size = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size).is_ok();
         let _ = CloseHandle(handle);
@@ -116,8 +131,11 @@ fn exe_path(pid: u32) -> Option<String> {
 /// The program's file name ("OUTLOOK.EXE" → "outlook.exe" stays as Windows reports it), cached per process.
 fn app_name(pid: u32) -> String {
     APPS.with(|cell| {
-        cell.borrow_mut()
-            .entry(pid)
+        let mut map = cell.borrow_mut();
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.entry(pid)
             .or_insert_with(|| {
                 exe_path(pid)
                     .and_then(|p| std::path::Path::new(&p).file_name().map(|f| f.to_string_lossy().to_string()))
@@ -156,8 +174,9 @@ pub fn display_name(path: &str) -> Option<String> {
     }
 }
 
-/// The input desktop is not the normal one: a UAC prompt or the lock screen.
+/// The input desktop is not the normal one: a UAC prompt or the lock screen. Zero-allocation UTF-16 compare.
 fn secure_desktop() -> bool {
+    const DEFAULT_UTF16: [u16; 7] = [b'd' as u16, b'e' as u16, b'f' as u16, b'a' as u16, b'u' as u16, b'l' as u16, b't' as u16];
     unsafe {
         let Ok(desk) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) else { return true };
         let mut name = [0u16; 64];
@@ -171,8 +190,14 @@ fn secure_desktop() -> bool {
         )
         .is_ok();
         let _ = CloseDesktop(desk);
+        if !ok {
+            return true;
+        }
         let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-        !ok || !String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default")
+        if len != DEFAULT_UTF16.len() {
+            return true;
+        }
+        !name[..len].iter().zip(DEFAULT_UTF16).all(|(&a, b)| a <= 0x7F && (a as u8).to_ascii_lowercase() as u16 == b)
     }
 }
 
@@ -199,13 +224,22 @@ thread_local! {
     static ELEVATED: RefCell<HashMap<u32, bool>> = RefCell::new(HashMap::new());
 }
 
+fn self_elevated() -> bool {
+    static OURS: OnceLock<bool> = OnceLock::new();
+    *OURS.get_or_init(|| token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false))
+}
+
 /// Whether the app runs with more rights than Tabwise: Windows then blocks reading it and typing into it.
 fn more_rights_than_us(pid: u32) -> bool {
-    if token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false) {
+    if self_elevated() {
         return false;
     }
     ELEVATED.with(|cell| {
-        *cell.borrow_mut().entry(pid).or_insert_with(|| unsafe {
+        let mut map = cell.borrow_mut();
+        if map.len() > 256 {
+            map.clear();
+        }
+        *map.entry(pid).or_insert_with(|| unsafe {
             match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
                 Ok(handle) => {
                     let elevated = token_elevated(handle);
@@ -241,17 +275,26 @@ fn rectangles(array: *mut SAFEARRAY) -> Vec<Rect> {
 }
 
 /// Where the cursor is: the caret range's own rectangle, or the right edge of the character before it.
-fn caret_rect(caret: &IUIAutomationTextRange) -> Option<Rect> {
+/// Also returns the 1-char-back range when created so `font_at` can reuse it without another Clone + MoveEndpoint IPC.
+fn caret_rect(caret: &IUIAutomationTextRange) -> (Option<Rect>, Option<IUIAutomationTextRange>) {
     unsafe {
         if let Some(rect) = caret.GetBoundingRectangles().ok().map(rectangles).and_then(|r| r.into_iter().next()) {
             if rect.height > 0.0 {
-                return Some(Rect { width: rect.width.max(1.0), ..rect });
+                return (Some(Rect { width: rect.width.max(1.0), ..rect }), None);
             }
         }
-        let previous = caret.Clone().ok()?;
-        previous.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1).ok()?;
-        let rect = previous.GetBoundingRectangles().ok().map(rectangles)?.into_iter().last()?;
-        (rect.height > 0.0).then_some(Rect { x: rect.x + rect.width, y: rect.y, width: 1.0, height: rect.height })
+        let Ok(previous) = caret.Clone() else { return (None, None) };
+        if previous.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1).is_err() {
+            return (None, None);
+        }
+        let rect = previous
+            .GetBoundingRectangles()
+            .ok()
+            .map(rectangles)
+            .and_then(|r| r.into_iter().last())
+            .filter(|r| r.height > 0.0)
+            .map(|r| Rect { x: r.x + r.width, y: r.y, width: 1.0, height: r.height });
+        (rect, Some(previous))
     }
 }
 
@@ -286,10 +329,17 @@ fn dpi_at(x: f64, y: f64) -> f64 {
 }
 
 /// The font of the character before the cursor.
-fn font_at(caret: &IUIAutomationTextRange, at: Rect) -> Option<Font> {
+fn font_at(caret: &IUIAutomationTextRange, previous: Option<&IUIAutomationTextRange>, at: Rect) -> Option<Font> {
     unsafe {
-        let range = caret.Clone().ok()?;
-        let _ = range.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1);
+        let owned;
+        let range = match previous {
+            Some(prev) => prev,
+            None => {
+                owned = caret.Clone().ok()?;
+                let _ = owned.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1);
+                &owned
+            }
+        };
         let name = range.GetAttributeValue(UIA_FontNameAttributeId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| b.to_string());
         let points = range.GetAttributeValue(UIA_FontSizeAttributeId).ok().and_then(|v| f64::try_from(&v).ok());
         let pixels = points.filter(|p| *p > 3.0 && *p < 200.0).map(|p| p * dpi_at(at.x, at.y) / 72.0)?;
@@ -301,7 +351,19 @@ fn line_rest(text: &str) -> String {
     text.split(['\n', '\r', '\u{2028}', '\u{2029}', '\u{0B}']).next().unwrap_or("").to_string()
 }
 
-pub fn read() -> Result<Read, Skip> {
+pub fn read(config: &Config) -> Result<Read, Skip> {
+    read_inner(config, false)
+}
+
+/// Lightweight read for Tab-accept verification: skips `after`, `caret_rect`, `font_at` and `title` (~12 fewer UIA IPCs).
+pub fn read_before_only(config: &Config) -> Result<Read, Skip> {
+    read_inner(config, true)
+}
+
+fn read_inner(config: &Config, before_only: bool) -> Result<Read, Skip> {
+    if !config.enabled {
+        return Err(Skip::NoField);
+    }
     if secure_desktop() {
         return Err(Skip::SecureDesktop);
     }
@@ -317,35 +379,58 @@ pub fn read() -> Result<Read, Skip> {
     if more_rights_than_us(pid) {
         return Err(Skip::Elevated);
     }
-    let automation = automation().ok_or(Skip::NoField)?;
+    let app = app_name(pid);
+    // Remember last app for the tray menu's "Off in …" even when disabled, then skip all UIA IPCs if disabled.
+    super::tray::set_last_app(&app);
+    if config.app_disabled(&app) {
+        return Err(Skip::NoField);
+    }
+    let before_limit = if before_only { 256 } else { (config.context_chars + 300).clamp(600, 8_300) as i32 };
+    let (automation, cache_req) = automation().ok_or(Skip::NoField)?;
     unsafe {
-        let element = automation.GetFocusedElement().map_err(|_| Skip::NoField)?;
-        if element.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+        let element = automation.GetFocusedElementBuildCache(&cache_req).map_err(|_| Skip::NoField)?;
+        if element.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
             return Err(Skip::Password);
         }
-        let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
-        if value.as_ref().is_some_and(|v| v.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true)) {
+        let value = element.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
+        if value.is_some()
+            && element.GetCachedPropertyValue(UIA_ValueIsReadOnlyPropertyId).map(|v| bool::try_from(&v).unwrap_or(true)).unwrap_or(true)
+        {
             return Err(Skip::NoField);
         }
-        let kind = element.CurrentControlType().unwrap_or(UIA_CustomControlTypeId);
+        let kind = element.CachedControlType().unwrap_or(UIA_CustomControlTypeId);
         let editable_document = kind != UIA_DocumentControlTypeId
             || value.is_some()
-            || element.GetCurrentPropertyValue(UIA_IsTextEditPatternAvailablePropertyId).is_ok_and(|v| bool::try_from(&v).unwrap_or(false));
-        let bounds = element.CurrentBoundingRectangle().ok().map(|r| Rect {
-            x: r.left as f64,
-            y: r.top as f64,
-            width: (r.right - r.left) as f64,
-            height: (r.bottom - r.top) as f64,
-        });
-        let mut result =
-            Read { field: Field { app: app_name(pid), title: title(hwnd), ..Default::default() }, bounds, ..Default::default() };
+            || element.GetCachedPropertyValue(UIA_IsTextEditPatternAvailablePropertyId).is_ok_and(|v| bool::try_from(&v).unwrap_or(false));
+        let text2 = element.GetCachedPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id).ok();
+        let text = text2
+            .as_ref()
+            .and_then(|p2| p2.cast::<IUIAutomationTextPattern>().ok())
+            .or_else(|| element.GetCachedPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok());
+        if !(editable_document && text.is_some()) && value.is_none() {
+            return Err(Skip::NoField);
+        }
 
-        let text2 = element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id).ok();
-        let text = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok();
+        let bounds = if before_only {
+            None
+        } else {
+            element.CachedBoundingRectangle().ok().map(|r| Rect {
+                x: r.left as f64,
+                y: r.top as f64,
+                width: (r.right - r.left) as f64,
+                height: (r.bottom - r.top) as f64,
+            })
+        };
+        let window_title = if before_only { String::new() } else { title(hwnd) };
+        let mut result = Read { field: Field { app, title: window_title, ..Default::default() }, bounds, ..Default::default() };
+
         if let (Some(pattern), true) = (text.as_ref(), editable_document) {
             let selection = pattern.GetSelection().ok();
             let first = selection.as_ref().and_then(|s| (s.Length().unwrap_or(0) > 0).then(|| s.GetElement(0).ok()).flatten());
             result.field.has_selection = first.as_ref().is_some_and(|r| r.GetText(2).map(|t| !t.is_empty()).unwrap_or(false));
+            if result.field.has_selection {
+                return Ok(result);
+            }
             let caret = match text2.as_ref() {
                 Some(p2) => {
                     let mut active = BOOL(0);
@@ -356,46 +441,66 @@ pub fn read() -> Result<Read, Skip> {
             let caret = caret.ok_or(Skip::NoField)?;
             if let Ok(before) = caret.Clone() {
                 let _ = before.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start);
-                let _ = before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -BEFORE_LIMIT);
-                result.field.before = before.GetText(BEFORE_LIMIT + 10).map(|t| t.to_string()).unwrap_or_default();
+                let _ = before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -before_limit);
+                result.field.before = before.GetText(before_limit + 10).map(|t| t.to_string()).unwrap_or_default();
             }
-            if let Ok(after) = caret.Clone() {
-                let _ = after.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &caret, TextPatternRangeEndpoint_End);
-                let _ = after.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, AFTER_LIMIT);
-                result.field.after = line_rest(&after.GetText(AFTER_LIMIT).map(|t| t.to_string()).unwrap_or_default());
-            }
-            result.caret = caret_rect(&caret).or_else(|| win32_caret(hwnd));
-            if let Some(at) = result.caret {
-                result.font = font_at(&caret, at);
+            if !before_only {
+                if let Ok(after) = caret.Clone() {
+                    let _ = after.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &caret, TextPatternRangeEndpoint_End);
+                    let _ = after.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, AFTER_LIMIT);
+                    result.field.after = line_rest(&after.GetText(AFTER_LIMIT).map(|t| t.to_string()).unwrap_or_default());
+                }
+                let (rect, previous_range) = caret_rect(&caret);
+                result.caret = rect.or_else(|| win32_caret(hwnd));
+                if let Some(at) = result.caret {
+                    result.font = font_at(&caret, previous_range.as_ref(), at);
+                }
             }
         } else if let Some(value) = value {
             // No text pattern: the whole value, with the cursor taken to be at its end.
             let text = value.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
             let count = text.chars().count();
-            result.field.before = text.chars().skip(count.saturating_sub(BEFORE_LIMIT as usize)).collect();
-            result.caret = win32_caret(hwnd);
+            result.field.before = text.chars().skip(count.saturating_sub(before_limit as usize)).collect();
+            if !before_only {
+                result.caret = win32_caret(hwnd);
+            }
         } else {
             return Err(Skip::NoField);
         }
         result.field.before = normalize(&result.field.before);
-        result.field.after = normalize(&result.field.after);
+        if !result.field.after.is_empty() {
+            result.field.after = normalize(&result.field.after);
+        }
         Ok(result)
     }
 }
 
 /// The same text the same way from every app: Word and Outlook end lines with "\r", others "\r\n"; Chromium and
 /// Electron report a space at the end of an editable as a no-break space and add zero-width characters around
-/// formatting. Without this, the text read again after a key would not match the text a suggestion was made for.
+/// formatting. Single-pass with fast return when clean.
 pub fn normalize(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .chars()
-        .filter_map(|c| match c {
-            '\r' => Some('\n'),
-            '\u{a0}' | '\u{202f}' | '\u{2007}' => Some(' '),
-            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{fffc}' => None,
-            c => Some(c),
-        })
-        .collect()
+    let needs_norm = text.chars().any(|c| {
+        matches!(c, '\r' | '\u{a0}' | '\u{202f}' | '\u{2007}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{fffc}')
+    });
+    if !needs_norm {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\u{a0}' | '\u{202f}' | '\u{2007}' => out.push(' '),
+            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{fffc}' => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
@@ -421,7 +526,7 @@ pub fn send_key(vk: u16) -> Result<(), String> {
 
 /// Types `text` as Unicode key events in one `SendInput`, marked as Tabwise's own.
 pub fn type_text(text: &str) -> Result<(), String> {
-    let mut inputs: Vec<INPUT> = Vec::new();
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(text.len() * 2);
     for unit in text.encode_utf16() {
         inputs.push(key_input(0, unit, KEYEVENTF_UNICODE));
         inputs.push(key_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));

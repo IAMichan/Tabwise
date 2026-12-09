@@ -4,7 +4,7 @@
 use autocomplete_core::i18n::{tr, trf};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
 
 use crate::autocomplete::Autocomplete;
 use crate::state::AppState;
@@ -53,13 +53,28 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
-/// Shows the Settings window and brings it forward.
+/// Shows the Settings window and brings it forward, creating its WebView lazily so closing it frees its memory.
 pub fn show_settings(app: &AppHandle) {
+    let title = tr("Instellingen Tabwise", "Tabwise Settings");
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_title(tr("Instellingen Tabwise", "Tabwise Settings"));
+        let _ = window.set_title(title);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        return;
+    }
+    match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(760.0, 640.0)
+        .min_inner_size(420.0, 420.0)
+        .center()
+        .visible(true)
+        .build()
+    {
+        Ok(window) => {
+            let _ = window.set_focus();
+        }
+        Err(e) => log::warn!("Settings window not created: {e}"),
     }
 }
 
@@ -115,5 +130,12 @@ pub fn refresh(app: &AppHandle) {
         if let Ok(menu) = menu(app) {
             let _ = tray.set_menu(Some(menu));
         }
+    }
+}
+
+/// Updates only the tray tooltip (used on accepted words so the native menu is not rebuilt on every Tab press).
+pub fn refresh_tooltip(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let _ = tray.set_tooltip(Some(tooltip(app)));
     }
 }

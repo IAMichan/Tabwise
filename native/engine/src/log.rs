@@ -1,9 +1,14 @@
 //! A small log file next to the data. It never contains typed text: only what the app did and how long it took.
 
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+static DEBUG: OnceLock<bool> = OnceLock::new();
+
+pub fn debug_enabled() -> bool {
+    *DEBUG.get_or_init(|| std::env::var_os("TABWISE_DEBUG").is_some())
+}
 
 pub fn init() {
     let path = crate::paths::log_file();
@@ -19,18 +24,17 @@ pub fn init() {
     }
 }
 
-pub fn write(message: &str) {
+pub fn write_args(args: std::fmt::Arguments<'_>) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let line = format!("{now} {message}\n");
-    if std::env::var_os("TABWISE_DEBUG").is_some() {
-        eprint!("{line}");
+    if debug_enabled() {
+        eprintln!("{now} {args}");
     }
     if let Some(file) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let _ = file.write_all(line.as_bytes());
+        let _ = writeln!(file, "{now} {args}");
     }
 }
 
 #[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => { $crate::log::write(&format!($($arg)*)) };
+    ($($arg:tt)*) => { $crate::log::write_args(format_args!($($arg)*)) };
 }

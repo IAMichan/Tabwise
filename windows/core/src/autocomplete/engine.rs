@@ -7,7 +7,7 @@
 //! ([`ConfidenceGate`]); otherwise only the token limit and the stops end a suggestion.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -19,7 +19,7 @@ use super::prompt::{is_chat_model, ChatTemplate, CompletionPrompt};
 use super::suggestion::{CompletionOptions, CompletionResult};
 use crate::http::lines;
 use crate::i18n::{tr, trf};
-use crate::profile::{profile_for_server_model, system_memory_gb};
+use crate::profile::profile_for_server_model;
 use crate::provider::{clean_base_url, AIProvider};
 use crate::{Result, TabwiseError};
 
@@ -55,8 +55,18 @@ pub struct LocalModel {
     pub size: u64,
 }
 
-fn client(timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).timeout(timeout).build().unwrap_or_default()
+/// Shared HTTP client for local Ollama/LM Studio calls: reuses TCP keep-alive connections and TLS state instead of
+/// initializing a new `reqwest::Client` on every model list or engine creation.
+fn shared_client() -> reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(2)
+            .build()
+            .unwrap_or_default()
+    });
+    CLIENT.clone()
 }
 
 fn not_running(server: AIProvider) -> TabwiseError {
@@ -73,9 +83,9 @@ pub async fn list_local_models(settings: &AutocompleteSettings, server: AIProvid
 }
 
 pub async fn list_local_models_at(server: AIProvider, base: &str) -> Result<Vec<LocalModel>> {
-    let client = client(Duration::from_secs(5));
+    let client = shared_client();
     let url = if server == AIProvider::Ollama { format!("{base}/api/tags") } else { format!("{base}/v1/models") };
-    let response = client.get(url).send().await.map_err(|_| not_running(server))?;
+    let response = client.get(url).timeout(Duration::from_secs(5)).send().await.map_err(|_| not_running(server))?;
     if !response.status().is_success() {
         return Err(bad_status(server, response.status().as_u16()));
     }
@@ -135,14 +145,17 @@ pub struct EngineTarget {
 }
 
 impl EngineTarget {
+    /// Autocomplete prompts are short (~1–1.5k tokens max): capping Ollama's `num_ctx` at 4096 avoids allocating
+    /// 16k–32k KV caches (1–4 GB extra VRAM/RAM that often spills layers to CPU on Windows laptops).
+    const AUTOCOMPLETE_NUM_CTX: u32 = 4_096;
+
     pub fn local(server: AIProvider, model: &str, base_url: &str) -> Self {
-        let memory = system_memory_gb().unwrap_or(16);
         Self {
             backend: if server == AIProvider::Lmstudio { Backend::LmStudio } else { Backend::Ollama },
             provider: server,
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
-            num_ctx: profile_for_server_model(model).roomier(memory).context_tokens,
+            num_ctx: profile_for_server_model(model).context_tokens.min(Self::AUTOCOMPLETE_NUM_CTX),
         }
     }
 
@@ -247,24 +260,61 @@ pub struct EngineOutput {
     pub prompt: String,
 }
 
-fn parse_ollama_logprobs(object: &Value) -> Vec<(String, f32)> {
-    object
-        .get("logprobs")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|t| Some((t.get("token")?.as_str()?.to_string(), t.get("logprob")?.as_f64()? as f32))).collect())
-        .unwrap_or_default()
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StreamError {
+    Message(String),
+    Object { message: Option<String> },
 }
 
-fn parse_openai_logprobs(choice: &Value) -> Vec<(String, f32)> {
-    let Some(logprobs) = choice.get("logprobs").filter(|v| !v.is_null()) else { return vec![] };
-    let tokens = logprobs.get("tokens").and_then(Value::as_array);
-    let values = logprobs.get("token_logprobs").and_then(Value::as_array);
-    match (tokens, values) {
-        (Some(tokens), Some(values)) => {
-            tokens.iter().zip(values).filter_map(|(t, v)| Some((t.as_str()?.to_string(), v.as_f64()? as f32))).collect()
+impl StreamError {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Message(s) => Some(s.as_str()),
+            Self::Object { message } => message.as_deref(),
         }
-        _ => vec![],
     }
+}
+
+#[derive(Deserialize)]
+struct OllamaLogprob {
+    token: String,
+    logprob: f32,
+}
+
+#[derive(Deserialize)]
+struct OllamaStreamChunk {
+    #[serde(default)]
+    response: String,
+    #[serde(default)]
+    done: bool,
+    done_reason: Option<String>,
+    #[serde(default)]
+    logprobs: Vec<OllamaLogprob>,
+    error: Option<StreamError>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiLogprobs {
+    #[serde(default)]
+    tokens: Vec<String>,
+    #[serde(default)]
+    token_logprobs: Vec<Option<f32>>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChoice {
+    #[serde(default)]
+    text: String,
+    finish_reason: Option<String>,
+    logprobs: Option<OpenAiLogprobs>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiStreamChunk {
+    #[serde(default)]
+    choices: Vec<OpenAiChoice>,
+    error: Option<StreamError>,
 }
 
 /// A model on a server, ready for requests. Remembers each model's chat format.
@@ -276,8 +326,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(target: EngineTarget) -> Self {
-        // Loading a model the first time can take a while; a suggestion after that comes within a second.
-        Self { target, client: client(Duration::from_secs(60)), templates: Mutex::new(HashMap::new()) }
+        Self { target, client: shared_client(), templates: Mutex::new(HashMap::new()) }
     }
 
     pub fn target(&self) -> &EngineTarget {
@@ -292,10 +341,11 @@ impl Engine {
         let template = match self.target.backend {
             Backend::Ollama => {
                 let url = format!("{}/api/show", self.target.base_url);
-                let shown: Value = match self.client.post(url).json(&json!({"model": self.target.model})).send().await {
-                    Ok(response) if response.status().is_success() => response.json().await.unwrap_or_default(),
-                    _ => Value::Null,
-                };
+                let shown: Value =
+                    match self.client.post(url).timeout(Duration::from_secs(10)).json(&json!({"model": self.target.model})).send().await {
+                        Ok(response) if response.status().is_success() => response.json().await.unwrap_or_default(),
+                        _ => Value::Null,
+                    };
                 let text = shown.get("template").and_then(Value::as_str).unwrap_or("");
                 let detected = ChatTemplate::detect(text);
                 if is_chat_model(&self.target.model, detected != ChatTemplate::Document) {
@@ -350,7 +400,7 @@ impl Engine {
                 }),
             ),
         };
-        let response = request.json(&body).send().await.map_err(|_| not_running(server))?;
+        let response = request.timeout(Duration::from_secs(60)).json(&body).send().await.map_err(|_| not_running(server))?;
         if !response.status().is_success() {
             return Err(bad_status(server, response.status().as_u16()));
         }
@@ -404,7 +454,7 @@ impl Engine {
                 }),
             ),
         };
-        let response = request.json(&body).send().await.map_err(|_| not_running(server))?;
+        let response = request.timeout(Duration::from_secs(60)).json(&body).send().await.map_err(|_| not_running(server))?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let object: Value = response.json().await.unwrap_or_default();
@@ -412,6 +462,7 @@ impl Engine {
             return Err(TabwiseError(format!("{} {message}", bad_status(server, status)).trim().to_string()));
         }
         let mut stream = Box::pin(lines(response.bytes_stream().map(|r| r.map_err(|e| TabwiseError(e.to_string())))));
+        let mut token_buf: Vec<(String, f32)> = Vec::new();
         while let Some(line) = stream.next().await {
             let line = line?;
             let line = line.trim();
@@ -422,25 +473,35 @@ impl Engine {
             if data == "[DONE]" {
                 break;
             }
-            let Ok(object) = serde_json::from_str::<Value>(data) else { continue };
-            if let Some(error) = object.get("error") {
-                let message =
-                    error.get("message").and_then(Value::as_str).or(error.as_str()).unwrap_or(tr("onbekende fout", "unknown error"));
-                return Err(TabwiseError(format!("{}: {message}", server.title())));
-            }
             if self.target.backend == Backend::Ollama {
-                let text = object.get("response").and_then(Value::as_str).unwrap_or("");
-                collector.push(text, &parse_ollama_logprobs(&object), &mut gate);
-                if object.get("done").and_then(Value::as_bool) == Some(true) {
-                    collector.truncated = object.get("done_reason").and_then(Value::as_str) == Some("length");
+                let Ok(chunk) = serde_json::from_str::<OllamaStreamChunk>(data) else { continue };
+                if let Some(error) = chunk.error {
+                    let message = error.as_str().unwrap_or(tr("onbekende fout", "unknown error"));
+                    return Err(TabwiseError(format!("{}: {message}", server.title())));
+                }
+                token_buf.clear();
+                token_buf.extend(chunk.logprobs.into_iter().map(|t| (t.token, t.logprob)));
+                collector.push(&chunk.response, &token_buf, &mut gate);
+                if chunk.done {
+                    collector.truncated = chunk.done_reason.as_deref() == Some("length");
                     break;
                 }
-            } else if let Some(choice) = object.pointer("/choices/0") {
-                let text = choice.get("text").and_then(Value::as_str).unwrap_or("");
-                collector.push(text, &parse_openai_logprobs(choice), &mut gate);
-                if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-                    collector.truncated = reason == "length";
-                    break;
+            } else {
+                let Ok(chunk) = serde_json::from_str::<OpenAiStreamChunk>(data) else { continue };
+                if let Some(error) = chunk.error {
+                    let message = error.as_str().unwrap_or(tr("onbekende fout", "unknown error"));
+                    return Err(TabwiseError(format!("{}: {message}", server.title())));
+                }
+                if let Some(choice) = chunk.choices.into_iter().next() {
+                    token_buf.clear();
+                    if let Some(lp) = choice.logprobs {
+                        token_buf.extend(lp.tokens.into_iter().zip(lp.token_logprobs).filter_map(|(t, v)| Some((t, v?))));
+                    }
+                    collector.push(&choice.text, &token_buf, &mut gate);
+                    if let Some(reason) = choice.finish_reason {
+                        collector.truncated = reason == "length";
+                        break;
+                    }
                 }
             }
             if collector.stopped {

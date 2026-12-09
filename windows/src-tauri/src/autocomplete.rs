@@ -104,6 +104,7 @@ struct LearningState {
     key: Option<[u8; 32]>,
     samples_locked: bool,
     rejections_locked: bool,
+    learn_applied: bool,
 }
 
 impl LearningState {
@@ -132,17 +133,18 @@ impl LearningState {
             key,
             samples_locked: samples_load.locked,
             rejections_locked: rejections_load.locked,
+            learn_applied: !learn,
         };
         state.rebuild(learn);
         state
     }
 
     fn rebuild(&mut self, learn: bool) {
+        self.learn_applied = learn;
         if learn {
             self.phrases = CompletionPhrases::from_samples(&self.samples.samples, self.phrase_rejections.clone(), Utc::now());
             self.frequent_phrases = self.phrases.frequent(12);
-            let combined: String = self.samples.samples.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n");
-            self.writing_habit = spelling::habit(&combined);
+            self.writing_habit = spelling::habit_iter(self.samples.samples.iter().map(|s| s.text.as_str()));
         } else {
             self.phrases = CompletionPhrases::default();
             self.frequent_phrases.clear();
@@ -150,29 +152,40 @@ impl LearningState {
         }
     }
 
+    fn set_learn(&mut self, learn: bool) {
+        if self.learn_applied != learn {
+            self.rebuild(learn);
+        }
+    }
+
     fn save_samples(&self) {
         if !self.samples_locked {
-            if let Err(e) = learning::save_sealed(&self.samples, &learning::samples_file(), self.key.as_ref()) {
-                log::warn!("Autocomplete: writing samples not saved: {e}");
-            }
+            let samples = self.samples.clone();
+            let key = self.key;
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = learning::save_sealed(&samples, &learning::samples_file(), key.as_ref()) {
+                    log::warn!("Autocomplete: writing samples not saved: {e}");
+                }
+            });
         }
     }
 
     fn save_rejections(&self) {
         if !self.rejections_locked {
-            if let Err(e) = learning::save_sealed(&self.phrase_rejections, &learning::rejected_phrases_file(), self.key.as_ref()) {
-                log::warn!("Autocomplete: turned-down phrases not saved: {e}");
-            }
+            let rejections = self.phrase_rejections.clone();
+            let key = self.key;
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = learning::save_sealed(&rejections, &learning::rejected_phrases_file(), key.as_ref()) {
+                    log::warn!("Autocomplete: turned-down phrases not saved: {e}");
+                }
+            });
         }
     }
 
     fn add_sample(&mut self, text: &str, app: &str, context: Option<String>, learn: bool) -> bool {
-        let mut next = self.samples.clone();
-        next.add(&privacy::sanitize(text), app, context, Utc::now());
-        if next == self.samples {
+        if !self.samples.add(&privacy::sanitize(text), app, context, Utc::now()) {
             return false;
         }
-        self.samples = next;
         self.save_samples();
         self.rebuild(learn);
         true
@@ -256,6 +269,7 @@ struct PendingSample {
 enum Msg {
     Input(InputEvent),
     Settings,
+    FlushStats,
     Read { generation: u64, field: Box<Result<FocusedField, FieldSkip>>, continuing: bool, attempt: u32 },
     Answer(Box<Answer>),
 }
@@ -338,7 +352,7 @@ impl Autocomplete {
     }
 
     fn apply_personalization(&self, learn: bool) {
-        self.learning.lock().unwrap_or_else(|e| e.into_inner()).rebuild(learn);
+        self.learning.lock().unwrap_or_else(|e| e.into_inner()).set_learn(learn);
     }
 
     fn add_sample(&self, text: &str, app: &str, context: Option<String>, learn: bool) {
@@ -364,15 +378,24 @@ impl Autocomplete {
 
     fn record(&self, f: impl FnOnce(&mut CompletionStats)) {
         f(&mut self.stats.lock().unwrap_or_else(|e| e.into_inner()));
-        self.stats_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Schedule a one-shot flush only when transitioning clean -> dirty (zero idle wakeups when not typing).
+        if !self.stats_dirty.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let tx = self.tx.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let _ = tx.send(Msg::FlushStats);
+            });
+        }
     }
 
     fn save_stats(&self) {
-        if self.stats_dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if self.stats_dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
             let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Err(e) = stats::save(&stats, &stats::stats_file()) {
-                log::warn!("Autocomplete: statistics not saved: {e}");
-            }
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = stats::save(&stats, &stats::stats_file()) {
+                    log::warn!("Autocomplete: statistics not saved: {e}");
+                }
+            });
         }
     }
 
@@ -381,18 +404,28 @@ impl Autocomplete {
     }
 
     fn record_emoji(&self, character: &str) {
-        let mut usage = self.emoji.lock().unwrap_or_else(|e| e.into_inner());
-        usage.record(character);
-        let _ = stats::save(&*usage, &stats::emoji_file());
+        let usage = {
+            let mut usage = self.emoji.lock().unwrap_or_else(|e| e.into_inner());
+            usage.record(character);
+            usage.clone()
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = stats::save(&usage, &stats::emoji_file());
+        });
     }
 
     fn remember_app(&self, id: &str, name: &str) {
-        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        if seen.first().is_some_and(|a| a.id == id) {
-            return;
-        }
-        stats::remember_app(&mut seen, id, name, 40);
-        let _ = stats::save(&*seen, &stats::apps_file());
+        let seen = {
+            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.first().is_some_and(|a| a.id == id) {
+                return;
+            }
+            stats::remember_app(&mut seen, id, name, 40);
+            seen.clone()
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = stats::save(&seen, &stats::apps_file());
+        });
     }
 
     fn remember_site(&self, site: &str) {
@@ -402,20 +435,32 @@ impl Autocomplete {
     }
 }
 
-/// Finds the server and model for the settings: the chosen server, or Ollama and then LM Studio; the chosen model, or
-/// the most suitable one the server has.
+/// Finds the server and model for the settings: the chosen server, or Ollama and LM Studio probed concurrently
+/// (preferring Ollama when both answer); the chosen model, or the most suitable one the server has.
 async fn resolve_engine(settings: &AutocompleteSettings) -> Result<Arc<Engine>, String> {
     let servers = engine::servers(settings);
+    let results: Vec<(autocomplete_core::provider::AIProvider, autocomplete_core::Result<Vec<engine::LocalModel>>)> = if servers.len() == 2
+    {
+        let (a, b) = (servers[0], servers[1]);
+        let (ra, rb) = tokio::join!(engine::list_local_models(settings, a), engine::list_local_models(settings, b));
+        vec![(a, ra), (b, rb)]
+    } else {
+        let mut out = Vec::with_capacity(servers.len());
+        for &server in &servers {
+            out.push((server, engine::list_local_models(settings, server).await));
+        }
+        out
+    };
     let mut empty = None;
-    for server in &servers {
-        let Ok(models) = engine::list_local_models(settings, *server).await else { continue };
+    for (server, result) in results {
+        let Ok(models) = result else { continue };
         match engine::choose_model(settings, &models) {
             Some(model) => {
-                let target = EngineTarget::local(*server, &model, &engine::base_url(settings, *server));
+                let target = EngineTarget::local(server, &model, &engine::base_url(settings, server));
                 return Ok(Arc::new(Engine::new(target)));
             }
             None => {
-                empty.get_or_insert(*server);
+                empty.get_or_insert(server);
             }
         }
     }
@@ -549,6 +594,13 @@ fn chord_for(settings: &AutocompleteSettings, name: &str, app: &str) -> Option<K
     Some(chord)
 }
 
+#[cfg(desktop)]
+fn destroy_ghost(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(GHOST) {
+        let _ = window.close();
+    }
+}
+
 /// The controller's own state, owned by its task.
 struct Controller {
     app: AppHandle,
@@ -556,6 +608,7 @@ struct Controller {
     tx: UnboundedSender<Msg>,
     settings: Settings,
     running: bool,
+    ghost_visible: bool,
     session: Session,
     generation: u64,
     work: Option<tauri::async_runtime::JoinHandle<()>>,
@@ -582,6 +635,7 @@ impl Controller {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Settings => self.apply_settings(),
+            Msg::FlushStats => self.shared().save_stats(),
             Msg::Input(event) => self.on_input(event),
             Msg::Read { generation, field, continuing, attempt } if generation == self.generation => {
                 self.on_read(*field, continuing, attempt)
@@ -595,8 +649,13 @@ impl Controller {
         self.settings = self.app.state::<AppState>().settings();
         self.context = None;
         self.shared().apply_personalization(self.settings.autocomplete.learn);
+        // Let the platform layer skip expensive UI Automation calls in disabled apps (IDEs, terminals, etc.).
+        let ac_filter = self.settings.autocomplete.clone();
+        self.input.set_app_filter(Arc::new(move |app_id: &str| ac_filter.is_enabled_in_app(app_id)));
         let wanted = self.settings.autocomplete.enabled && self.input.available();
         if wanted && !self.running {
+            #[cfg(desktop)]
+            create_ghost(&self.app, &self.input);
             let tx = self.tx.clone();
             match self.input.start(Arc::new(move |event| {
                 let _ = tx.send(Msg::Input(event));
@@ -609,6 +668,8 @@ impl Controller {
             self.input.stop();
             self.running = false;
             self.dismiss();
+            #[cfg(desktop)]
+            destroy_ghost(&self.app);
         }
         self.refresh_status();
     }
@@ -631,7 +692,15 @@ impl Controller {
         let app = self.app.clone();
         tauri::async_runtime::spawn(async move {
             let status = match engine_for(&app).await {
-                Ok(engine) => Status { state: "ready".into(), detail: String::new(), engine: engine.target().label() },
+                Ok(engine) => {
+                    // Warm the model into GPU/RAM once it is ready so the first keystroke does not wait seconds.
+                    let warm_engine = engine.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let prompt = CompletionPrompt { context: String::new(), text: "Hello ".into() };
+                        let _ = warm_engine.warm(&prompt).await;
+                    });
+                    Status { state: "ready".into(), detail: String::new(), engine: engine.target().label() }
+                }
                 Err(reason) => Status { state: "noModel".into(), detail: reason, ..Default::default() },
             };
             app.state::<Autocomplete>().set_status(&app, status);
@@ -651,7 +720,10 @@ impl Controller {
         self.input.arm(false);
         self.session.dismiss();
         self.caret = None;
-        show_ghost(&self.app, &self.input, None, "");
+        if self.ghost_visible {
+            self.ghost_visible = false;
+            show_ghost(&self.app, &self.input, None, "");
+        }
     }
 
     fn on_input(&mut self, event: InputEvent) {
@@ -769,6 +841,9 @@ impl Controller {
         let tone = self.settings.autocomplete.skin_tone;
         let Some(open) = self.picker.as_ref() else { return };
         let card = show_card(&self.app, &self.input, open, tone, self.settings.autocomplete.emoji_gender);
+        if card.is_some() {
+            self.ghost_visible = true;
+        }
         self.input.set_picker(card, open.picker.return_takes());
         let app = open.app.clone();
         self.arm_for(&app);
@@ -789,7 +864,7 @@ impl Controller {
         self.shared().record(|s| s.record_accepted(&rendered, true, Some(&open.app), today));
         self.shared().record_emoji(&chosen.character);
         if self.settings.autocomplete.menu_bar_count {
-            crate::tray::refresh(&self.app);
+            crate::tray::refresh_tooltip(&self.app);
         }
         let delay = Duration::from_millis(self.settings.autocomplete.delay_milliseconds.clamp(20, 1000));
         self.schedule_read(delay, false, 0);
@@ -835,10 +910,13 @@ impl Controller {
         let today = chrono::Local::now().date_naive();
         self.shared().record(|s| s.record_accepted(&accepted.text, accepted.first, Some(&accepted.app), today));
         if self.settings.autocomplete.menu_bar_count {
-            crate::tray::refresh(&self.app);
+            crate::tray::refresh_tooltip(&self.app);
         }
         // The ghost goes until the app shows the word; the read puts the rest where the caret is then.
-        show_ghost(&self.app, &self.input, None, "");
+        if self.ghost_visible {
+            self.ghost_visible = false;
+            show_ghost(&self.app, &self.input, None, "");
+        }
         self.expected = Some(accepted.anchor.clone());
         if accepted.finished {
             self.input.arm(false);
@@ -886,16 +964,16 @@ impl Controller {
         if should_commit {
             self.commit_sample();
         }
-        let ctx = self.context.as_ref().and_then(|(k, _, c)| (k == key).then(|| c.clone()));
         if let Some(pending) = self.pending_sample.as_mut() {
             if text_len.saturating_sub(pending.text.chars().count()) > PASTE_JUMP {
                 pending.pasted = true;
             }
             pending.text = text;
-            if let Some(ctx) = ctx {
-                pending.context = Some(ctx);
+            if pending.context.is_none() {
+                pending.context = self.context.as_ref().and_then(|(k, _, c)| (k == key).then(|| c.clone()));
             }
         } else {
+            let ctx = self.context.as_ref().and_then(|(k, _, c)| (k == key).then(|| c.clone()));
             self.pending_sample = Some(PendingSample { app: field.app_id.clone(), start: text.clone(), text, context: ctx, pasted: false });
         }
     }
@@ -976,6 +1054,7 @@ impl Controller {
                     self.dismiss();
                     return;
                 }
+                self.ghost_visible = true;
                 show_ghost(&self.app, &self.input, field.caret, &remaining);
                 self.arm_for(&field.app_id);
                 return;
@@ -1105,7 +1184,7 @@ impl Controller {
         // In the user's British or American spelling: the field first, then earlier writing.
         let text = if self.settings.autocomplete.match_spelling {
             let tail: String = before.chars().rev().take(2_000).collect::<Vec<_>>().into_iter().rev().collect();
-            let habit = spelling::habit(&format!("{tail} {after}")).filling(&self.shared().writing_habit());
+            let habit = spelling::habit_iter([tail.as_str(), after]).filling(&self.shared().writing_habit());
             spelling::apply(&habit, raw, before)
         } else {
             raw.to_string()
@@ -1120,6 +1199,7 @@ impl Controller {
             self.session.show(suggestion, before, field, app);
         }
         self.caret = Some(caret);
+        self.ghost_visible = true;
         show_ghost(&self.app, &self.input, Some(caret), &shown);
         self.arm_for(app);
         let today = chrono::Local::now().date_naive();
@@ -1172,16 +1252,13 @@ pub fn setup(app: &AppHandle, input: Arc<dyn TextInput>) {
         emoji: Mutex::new(stats::load(&stats::emoji_file())),
         learning: Mutex::new(learning),
     });
-    #[cfg(desktop)]
-    if input.available() {
-        create_ghost(app, &input);
-    }
     let mut controller = Controller {
         app: app.clone(),
         input,
         tx: tx.clone(),
         settings: Settings::default(),
         running: false,
+        ghost_visible: false,
         session: Session::default(),
         generation: 0,
         work: None,
@@ -1197,18 +1274,10 @@ pub fn setup(app: &AppHandle, input: Arc<dyn TextInput>) {
         pending_sample: None,
         sample_taken: false,
     };
-    let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         controller.apply_settings();
-        let mut tick = tokio::time::interval(Duration::from_secs(5));
-        loop {
-            tokio::select! {
-                msg = rx.recv() => match msg {
-                    Some(msg) => controller.handle(msg),
-                    None => break,
-                },
-                _ = tick.tick() => handle.state::<Autocomplete>().save_stats(),
-            }
+        while let Some(msg) = rx.recv().await {
+            controller.handle(msg);
         }
     });
     let settings_tx = tx;

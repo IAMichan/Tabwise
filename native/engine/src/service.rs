@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::client::Client;
@@ -30,6 +30,7 @@ pub enum Status {
     Starting,
     Downloading { what: String, percent: u32 },
     Ready { model: String, device: String },
+    Idle,
     Error(String),
 }
 
@@ -39,6 +40,7 @@ impl Status {
             Status::Starting => "Model laden…".into(),
             Status::Downloading { what, percent } => format!("{what} downloaden… {percent}%"),
             Status::Ready { model, device } => format!("{model} op {device}"),
+            Status::Idle => "In slaapstand (laadt zodra je typt)".into(),
             Status::Error(e) => format!("Fout: {e}"),
         }
     }
@@ -47,11 +49,13 @@ impl Status {
 type StatusSink = Box<dyn Fn(&Status) + Send + Sync>;
 
 struct Inner {
-    config: Mutex<LiveConfig>,
+    config: Mutex<(LiveConfig, Arc<Config>)>,
     status: Mutex<Status>,
     sink: Mutex<Option<StatusSink>>,
     client: Mutex<Option<Arc<Client>>>,
     server: Mutex<Option<Server>>,
+    last_used: Mutex<Instant>,
+    unloaded_idle: AtomicBool,
     generation: AtomicU64,
     loading: AtomicBool,
 }
@@ -69,13 +73,17 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Self {
+        let live = LiveConfig::open(paths::config_file());
+        let snapshot = Arc::new(live.current.clone());
         Self {
             inner: Arc::new(Inner {
-                config: Mutex::new(LiveConfig::open(paths::config_file())),
+                config: Mutex::new((live, snapshot)),
                 status: Mutex::new(Status::Starting),
                 sink: Mutex::new(None),
                 client: Mutex::new(None),
                 server: Mutex::new(None),
+                last_used: Mutex::new(Instant::now()),
+                unloaded_idle: AtomicBool::new(false),
                 generation: AtomicU64::new(0),
                 loading: AtomicBool::new(false),
             }),
@@ -97,38 +105,80 @@ impl Engine {
         self.inner.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn config(&self) -> Config {
-        self.inner.config.lock().unwrap_or_else(|e| e.into_inner()).current.clone()
+    pub fn config(&self) -> Arc<Config> {
+        self.inner.config.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
     }
 
     pub fn config_path(&self) -> PathBuf {
-        self.inner.config.lock().unwrap_or_else(|e| e.into_inner()).path().to_path_buf()
+        self.inner.config.lock().unwrap_or_else(|e| e.into_inner()).0.path().to_path_buf()
     }
 
-    /// Changes the config (from the tray menu) and saves it; a new model or GPU restarts llama.cpp.
+    /// Changes the config (from the tray menu) and saves it; a new model, GPU, or context size restarts llama.cpp.
     pub fn update_config(&self, change: impl FnOnce(&mut Config)) {
         let restart = {
-            let mut live = self.inner.config.lock().unwrap_or_else(|e| e.into_inner());
-            let before = live.current.clone();
+            let mut guard = self.inner.config.lock().unwrap_or_else(|e| e.into_inner());
+            let (live, snapshot) = &mut *guard;
+            let prev = snapshot.clone();
             change(&mut live.current);
             live.save();
-            before.model != live.current.model || before.gpu != live.current.gpu
+            *snapshot = Arc::new(live.current.clone());
+            prev.model != live.current.model || prev.gpu != live.current.gpu || prev.context_chars != live.current.context_chars
         };
         if restart {
             self.restart();
         }
     }
 
-    /// Reads the config file again when it changed on disk.
-    pub fn refresh_config(&self) {
-        let restart = {
-            let mut live = self.inner.config.lock().unwrap_or_else(|e| e.into_inner());
-            let before = live.current.clone();
-            live.refresh() && (before.model != live.current.model || before.gpu != live.current.gpu)
+    /// Reads the config file again when it changed on disk, and unloads `llama-server` when idle past
+    /// `idle_unload_minutes` to free RAM/VRAM and let laptop GPUs sleep. Returns `true` when the config changed.
+    pub fn refresh_config(&self) -> bool {
+        let (changed, restart) = {
+            let mut guard = self.inner.config.lock().unwrap_or_else(|e| e.into_inner());
+            let (live, snapshot) = &mut *guard;
+            if !live.refresh() {
+                (false, false)
+            } else {
+                let prev = snapshot.clone();
+                *snapshot = Arc::new(live.current.clone());
+                let restart =
+                    prev.model != live.current.model || prev.gpu != live.current.gpu || prev.context_chars != live.current.context_chars;
+                (true, restart)
+            }
         };
         if restart {
-            log!("config: model or gpu changed, restarting llama.cpp");
+            log!("config: model, gpu or context changed, restarting llama.cpp");
             self.restart();
+        } else {
+            self.unload_if_idle();
+        }
+        changed
+    }
+
+    /// Stops `llama-server` after `idle_unload_minutes` without requests, freeing all RAM/VRAM until typing resumes.
+    pub fn unload_if_idle(&self) {
+        let minutes = self.config().idle_unload_minutes;
+        if minutes == 0 || self.inner.loading.load(Ordering::Acquire) {
+            return;
+        }
+        let elapsed = self.inner.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+        if elapsed < Duration::from_secs(minutes * 60) {
+            return;
+        }
+        let had_server = {
+            let mut client = self.inner.client.lock().unwrap_or_else(|e| e.into_inner());
+            let mut server = self.inner.server.lock().unwrap_or_else(|e| e.into_inner());
+            if server.is_some() || client.is_some() {
+                *client = None;
+                *server = None;
+                true
+            } else {
+                false
+            }
+        };
+        if had_server {
+            self.inner.unloaded_idle.store(true, Ordering::Release);
+            log!("llama-server unloaded after {minutes} min idle");
+            self.set_status(Status::Idle);
         }
     }
 
@@ -137,6 +187,8 @@ impl Engine {
         if self.inner.loading.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.inner.unloaded_idle.store(false, Ordering::Release);
+        *self.inner.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let engine = self.clone();
         std::thread::Builder::new()
             .name("tabwise-load".into())
@@ -191,11 +243,16 @@ impl Engine {
         self.set_status(Status::Starting);
         let config = self.config();
         let binary = self.llama_server_binary()?;
-        let devices = list_devices(&binary);
-        for d in &devices {
-            log!("device {}: {} ({} MB free)", d.id, d.description, d.free_mb);
-        }
-        let device = pick_device(&config.gpu, &devices);
+        // Skip spawning `llama-server --list-devices` (300–1500 ms Vulkan init) when CPU mode is explicitly chosen.
+        let device = if config.gpu.trim().eq_ignore_ascii_case("cpu") {
+            None
+        } else {
+            let devices = list_devices(&binary);
+            for d in &devices {
+                log!("device {}: {} ({} MB free)", d.id, d.description, d.free_mb);
+            }
+            pick_device(&config.gpu, &devices)
+        };
         // TABWISE_MODEL overrides the config for one run (tabwise bench with another model).
         let wanted = std::env::var("TABWISE_MODEL").unwrap_or_else(|_| config.model.clone());
         let gpu = match &device {
@@ -221,11 +278,14 @@ impl Engine {
             }
         };
         self.set_status(Status::Starting);
-        let mut server = Server::start(&binary, &model, device.as_ref(), 2048)?;
+        // Right-size KV cache context from `context_chars` (1024 at default 1500 chars vs 2048 hardcoded), cutting VRAM/RAM in half.
+        let context = (((config.context_chars / 2) + 256).clamp(1024, 4096) as u32 + 255) & !255;
+        let mut server = Server::start(&binary, &model, device.as_ref(), context)?;
         server.wait_ready(Duration::from_secs(180))?;
         let client = Arc::new(Client::new(&server.base_url, &server.api_key));
         *self.inner.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
         *self.inner.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(client);
+        *self.inner.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let device_name = device.map(|d| d.description).unwrap_or_else(|| "CPU".into());
         self.set_status(Status::Ready { model: choice.label(), device: device_name });
         Ok(())
@@ -257,12 +317,24 @@ impl Engine {
         if !self.wants(field) {
             return None;
         }
-        let client = self.inner.client.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        *self.inner.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        let client = match self.inner.client.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(c) => c,
+            None => {
+                if self.inner.unloaded_idle.swap(false, Ordering::AcqRel) {
+                    log!("waking llama-server from idle sleep");
+                    self.start();
+                }
+                return None;
+            }
+        };
         let config = self.config();
         let (head, prefix) = prompt::heal_split(&field.before);
         let prompt = prompt::build(&config, head, &field.app, &field.title);
         // TABWISE_EAGERNESS overrides the config for one run (tuning with tabwise eval).
-        let eagerness = std::env::var("TABWISE_EAGERNESS").ok().and_then(|v| v.parse().ok()).unwrap_or(config.eagerness);
+        static ENV_EAGERNESS: OnceLock<Option<f64>> = OnceLock::new();
+        let eagerness = (*ENV_EAGERNESS.get_or_init(|| std::env::var("TABWISE_EAGERNESS").ok().and_then(|v| v.parse().ok())))
+            .unwrap_or(config.eagerness);
         let mut options = CompletionOptions::new(config.max_words, eagerness);
         if continuing {
             options = options.continuing();

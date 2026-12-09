@@ -34,36 +34,49 @@ static PATTERNS: LazyLock<Vec<(Regex, Check)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// The text with everything that looks like a secret replaced by [`PLACEHOLDER`].
-pub fn sanitize(text: &str) -> String {
-    let mut result = text.to_string();
-    for (pattern, check) in PATTERNS.iter() {
-        let mut output = String::with_capacity(result.len());
-        let mut cursor = 0;
-        for found in pattern.find_iter(&result) {
-            let candidate = found.as_str();
-            let secret = match check {
-                Check::None => true,
-                Check::Luhn => passes_luhn(candidate),
-                Check::ElevenTest => passes_eleven_test(candidate),
-                Check::Mixed => candidate.chars().any(|c| c.is_ascii_digit()) && candidate.chars().any(|c| c.is_ascii_alphabetic()),
-            };
-            if !secret {
-                continue;
-            }
-            output.push_str(&result[cursor..found.start()]);
-            output.push_str(PLACEHOLDER);
-            cursor = found.end();
-        }
-        output.push_str(&result[cursor..]);
-        result = output;
+fn matches_check(candidate: &str, check: Check) -> bool {
+    match check {
+        Check::None => true,
+        Check::Luhn => passes_luhn(candidate),
+        Check::ElevenTest => passes_eleven_test(candidate),
+        Check::Mixed => candidate.bytes().any(|b| b.is_ascii_digit()) && candidate.bytes().any(|b| b.is_ascii_alphabetic()),
     }
-    result
 }
 
-/// Whether the text contains anything [`sanitize`] would take out.
+/// The text with everything that looks like a secret replaced by [`PLACEHOLDER`].
+/// Avoids intermediate string allocations when a pattern has no matching secrets (the common case).
+pub fn sanitize(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut owned: Option<String> = None;
+    for (pattern, check) in PATTERNS.iter() {
+        let current = owned.as_deref().unwrap_or(text);
+        let mut output: Option<String> = None;
+        let mut cursor = 0;
+        for found in pattern.find_iter(current) {
+            if !matches_check(found.as_str(), *check) {
+                continue;
+            }
+            let buf = output.get_or_insert_with(|| String::with_capacity(current.len()));
+            buf.push_str(&current[cursor..found.start()]);
+            buf.push_str(PLACEHOLDER);
+            cursor = found.end();
+        }
+        if let Some(mut buf) = output {
+            buf.push_str(&current[cursor..]);
+            owned = Some(buf);
+        }
+    }
+    owned.unwrap_or_else(|| text.to_string())
+}
+
+/// Whether the text contains anything [`sanitize`] would take out, without allocating.
 pub fn contains_secret(text: &str) -> bool {
-    sanitize(text) != text
+    if text.is_empty() {
+        return false;
+    }
+    PATTERNS.iter().any(|(pattern, check)| pattern.find_iter(text).any(|found| matches_check(found.as_str(), *check)))
 }
 
 pub fn passes_luhn(text: &str) -> bool {

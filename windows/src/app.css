@@ -281,7 +281,7 @@ a { color: var(--iris); }
 .settings nav .navrow { display: flex; align-items: center; gap: var(--space-8); min-height: 30px; padding: 0 var(--space-6); text-align: left; background: transparent; border: 0; border-radius: var(--radius-control); color: var(--text-strong); font: var(--text-body); }
 .settings nav .navrow:hover:not(.on) { background: var(--row-hover); }
 .settings nav .navrow.on { background: var(--row-selected); color: var(--paper); }
-.settings nav .navrow .mark { display: grid; place-items: center; width: 18px; flex: none; color: var(--text2); }
+.settings nav .navrow .mark { display: grid; place-items: center; width: 20px; flex: none; color: var(--text2); }
 .settings nav .navrow.on .mark { color: var(--paper); }
 .settings nav .navrow .label { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .settings nav .navrow .label > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -292,20 +292,10 @@ a { color: var(--iris); }
 /* Restore defaults on the right of the bar: a small quiet button, dim while nothing differs from the defaults. */
 .settings .pane { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .settings .pane > .page { max-width: 860px; margin: 0 auto; padding: var(--space-24); }
-/* The top of a page (`SettingsPageIntro`): the name in display type, one line on what it holds, the tabs, a line on the
-   subject shown, and how it treats your data. */
-.settings .intro { display: flex; flex-direction: column; gap: var(--space-6); }
-/* The top of a page: its icon on a graphite tile, the title and one line on what the page is for. The sidebar uses the
-   same tile, smaller: one quiet color for every page. */
-.settings .page-head { flex-direction: row; align-items: center; gap: var(--space-16); }
-.settings .page-title { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
-.settings .tile { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 11px; color: #fff; background: linear-gradient(#75757a, #4b4b50); box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.14), 0 1px 2px rgb(0 0 0 / 0.25); }
-.settings .tile.small { width: 22px; height: 22px; border-radius: 6px; }
-.settings nav .navrow .mark.tile, .settings nav .navrow.on .mark.tile { color: #fff; }
-.settings h2 { margin: 0; font: var(--text-display); line-height: 1.2; color: var(--paper); }
-.settings .intro .lead { margin: 0; font: var(--text-body); line-height: 1.3; color: var(--text2); }
-.settings .intro .part-lead { margin: 0; font: var(--text-detail); line-height: 1.3; color: var(--text2); }
-.settings .intro .info { margin: 0; font: var(--text-detail); line-height: 1.3; color: var(--text3); }
+/* The page's name over the page, as the Mac's window title: 18 px semibold. The sidebar shows each page's symbol
+   without a tile, in the secondary text, as System Settings does. */
+.settings h2.page-name { margin: 0; font: var(--text-heading); color: var(--paper); }
+.settings h2.page-name + * { margin-top: var(--space-24); }
 /* A section (`SettingsFormSection`): its title 15 px semibold, 32 px under what came before, 8 px over its card; the
    card is the surface with a separator line around it, rows 12 px high padding and 16 px in from the sides. */
 .settings h3 { margin: var(--space-32) 0 0; padding-left: var(--space-2); font: var(--text-title); color: var(--paper); }
@@ -350,8 +340,6 @@ a { color: var(--iris); }
 .settings .group + p.note,
 .settings .group + .faint.note,
 .settings .group + .setting-note { margin: var(--space-8) 0 0; padding: 0 var(--space-2); font: var(--text-detail); color: var(--text2); }
-/* A page's first section sits 32 px under the intro, wherever it starts. */
-.settings .intro + * { margin-top: var(--space-32); }
 
 /* Unified text/secret field style across every Settings card (`SettingsFieldStyle`, `SettingsControl` on the Mac):
    Nook's field fill, hairline stroke lifting to `--line2` on focus, 28 px minimum height, leading-aligned body type,

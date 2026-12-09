@@ -8,25 +8,19 @@ struct SettingsWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            List(AutocompleteSettingsTab.allCases, selection: Binding(get: { navigation.page }, set: { if let page = $0 { navigation.page = page } })) { page in
-                Label { Text(page.title) } icon: { SettingsIconTile(symbol: page.symbol, size: 22) }
-                    .tag(page)
-            }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
-            .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
+            SettingsSidebar(selection: $navigation.page)
+                .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
         } detail: {
             Form {
-                Section { PageHeader(page: navigation.page) }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
                 AutocompleteSettingsSection(page: navigation.page)
             }
             .formStyle(.grouped)
+            .toggleStyle(.tabwiseSwitch)
+            .tint(TabwiseTheme.controlTint)
             .navigationTitle(navigation.page.title)
             .id(navigation.page)
         }
         .frame(minWidth: 720, minHeight: 520)
-        .tint(TabwiseTheme.Brand.accent)
         .id(i18n.language)
     }
 
@@ -73,47 +67,55 @@ private struct SidebarFooter: View {
     }
 }
 
-/// A page's symbol on a tile, as System Settings draws its panes: cream on ink like Tabwise's icon, the same quiet tile
-/// for every page.
-struct SettingsIconTile: View {
-    let symbol: String
-    let size: CGFloat
+/// The pages, as System Settings lists them: the page's symbol in the secondary color, the chosen page on a quiet fill.
+private struct SettingsSidebar: View {
+    @Binding var selection: AutocompleteSettingsTab
 
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-            .fill(LinearGradient(colors: [TabwiseTheme.Brand.tileTop, TabwiseTheme.Brand.tileBottom], startPoint: .top, endPoint: .bottom))
-            .overlay(
-                RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
-            )
-            .overlay(
-                Image(systemName: symbol)
-                    .font(.system(size: size * 0.5, weight: .semibold))
-                    .foregroundStyle(TabwiseTheme.Brand.cream)
-            )
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: TabwiseTheme.Spacing.xxs) {
+                    ForEach(AutocompleteSettingsTab.allCases) { page in
+                        SidebarRow(page: page, selected: page == selection) { selection = page }
+                    }
+                }
+                .padding(.horizontal, TabwiseTheme.Spacing.md)
+                .padding(.top, TabwiseTheme.Spacing.sm)
+            }
+            SidebarFooter()
+        }
     }
 }
 
-/// The top of a page: its tile, its title and one line on what it is for.
-private struct PageHeader: View {
+/// One page in the sidebar.
+private struct SidebarRow: View {
     let page: AutocompleteSettingsTab
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: TabwiseTheme.Spacing.lg) {
-            SettingsIconTile(symbol: page.symbol, size: 44)
-            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
-                Text(page.title).font(.title2.weight(.semibold))
-                Text(page.lead)
-                    .font(TabwiseTheme.TextStyle.detail)
-                    .foregroundStyle(TabwiseTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(icon: page.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selected ? TabwiseTheme.textStrong : TabwiseTheme.textSecondary)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                Text(page.title)
+                    .fontWeight(selected ? .medium : .regular)
+                    .foregroundStyle(TabwiseTheme.textStrong)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+            .roundedBackground(selected ? TabwiseTheme.selection : hovering ? TabwiseTheme.smoke.opacity(0.6) : .clear,
+                               radius: TabwiseTheme.Radius.control)
         }
-        .padding(.vertical, TabwiseTheme.Spacing.xs)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

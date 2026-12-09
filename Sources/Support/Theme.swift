@@ -19,6 +19,30 @@ enum TabwiseTheme {
     /// A faint fill, behind a tag.
     static let smoke = Color.primary.opacity(0.07)
 
+    /// The colors of Tabwise's icon (scripts/make-icon.py): ink and cream, with a coral Tab stop. Each follows the
+    /// Mac's light or dark appearance, as the icon does.
+    enum Brand {
+        /// The Tab stop's coral: the app's accent, for prominent buttons, switches and charts. The same as the asset
+        /// catalog's AccentColor.
+        static let accent = dynamic(light: 0xF0532F, dark: 0xFF6A47)
+        /// The ground of a tile: ink in light, a warm ink a step up from the window in dark.
+        static let tileTop = dynamic(light: 0x34312D, dark: 0x4A4641)
+        static let tileBottom = dynamic(light: 0x141414, dark: 0x2E2B28)
+        /// The mark on a tile: cream.
+        static let cream = Color(nsColor: rgb(0xF5F1E8))
+
+        private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+            Color(nsColor: NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light)
+            })
+        }
+
+        private static func rgb(_ hex: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+    }
+
     // MARK: Type
 
     static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight) }

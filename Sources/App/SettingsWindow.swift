@@ -26,6 +26,7 @@ struct SettingsWindow: View {
             .id(navigation.page)
         }
         .frame(minWidth: 720, minHeight: 520)
+        .tint(TabwiseTheme.Brand.accent)
         .id(i18n.language)
     }
 
@@ -72,14 +73,15 @@ private struct SidebarFooter: View {
     }
 }
 
-/// A page's symbol on a graphite tile, as System Settings draws its panes: the same quiet tile for every page.
+/// A page's symbol on a tile, as System Settings draws its panes: cream on ink like Tabwise's icon, the same quiet tile
+/// for every page.
 struct SettingsIconTile: View {
     let symbol: String
     let size: CGFloat
 
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-            .fill(LinearGradient(colors: [Color(white: 0.46), Color(white: 0.30)], startPoint: .top, endPoint: .bottom))
+            .fill(LinearGradient(colors: [TabwiseTheme.Brand.tileTop, TabwiseTheme.Brand.tileBottom], startPoint: .top, endPoint: .bottom))
             .overlay(
                 RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
@@ -87,7 +89,7 @@ struct SettingsIconTile: View {
             .overlay(
                 Image(systemName: symbol)
                     .font(.system(size: size * 0.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(TabwiseTheme.Brand.cream)
             )
             .frame(width: size, height: size)
             .accessibilityHidden(true)

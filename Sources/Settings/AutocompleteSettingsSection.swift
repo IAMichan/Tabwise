@@ -884,7 +884,7 @@ struct AutocompleteSettingsSection: View {
                 } else {
                     Chart(recent, id: \.date) { entry in
                         BarMark(x: .value("Dag", entry.date, unit: .day), y: .value("Keer", entry.day.takes))
-                            .foregroundStyle(Color.accentColor.gradient)
+                            .foregroundStyle(TabwiseTheme.Brand.accent.gradient)
                             .cornerRadius(3)
                     }
                     .chartXAxis {
@@ -914,7 +914,7 @@ struct AutocompleteSettingsSection: View {
                         HStack(spacing: TabwiseTheme.Spacing.md) {
                             AppIcon(url: InstalledApp.url(of: entry.bundleID))
                             Text(appName(entry.bundleID)).frame(width: 140, alignment: .leading).lineLimit(1)
-                            ProgressView(value: Double(entry.count.takes), total: Double(most)).tint(Color.accentColor)
+                            ProgressView(value: Double(entry.count.takes), total: Double(most)).tint(TabwiseTheme.Brand.accent)
                             Text(tr("autocomplete.stats.timesShort", entry.count.takes)).monospacedDigit().foregroundStyle(TabwiseTheme.textSecondary)
                                 .frame(width: 60, alignment: .trailing)
                         }

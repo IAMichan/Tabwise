@@ -89,7 +89,9 @@ targets:
         PRODUCT_NAME: Tabwise
         PRODUCT_MODULE_NAME: Tabwise
         PRODUCT_BUNDLE_IDENTIFIER: nl.imdigital.tabwise
+        # The app icon is Sources/App/AppIcon.icon (Icon Composer, light and dark); the accent is Tabwise's coral.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         # Hardened runtime: other programs cannot inject code and inherit its Accessibility and screen access.
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic

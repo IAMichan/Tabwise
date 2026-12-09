@@ -8,8 +8,9 @@
 # pull requests since the previous release, under download buttons (scripts/release-notes.sh).
 # By hand: Actions › Release › Run workflow, with a version (0.3.0, or 0.3.0-beta.1 for a pre-release) or empty for the
 # next patch. Pushing a tag v<version> yourself does the same. The run tags the commit it builds as v<version>.
-# When a workflow file on main changes while a run builds, GitHub refuses to let the workflow's token publish the older
-# commit (HTTP 403 in the publish job). Run it again by hand from main then.
+# Only the newest commit on main is published (scripts/release-superseded.sh): when main moves on while a run builds,
+# the run stops and the newer release carries its changes. GitHub would refuse to tag the older commit anyway once a
+# workflow file on main changed (HTTP 403). When the newer commits change no app, the run starts one from main instead.
 #
 # macOS signing, best first, by the repository secrets that are set:
 #   MACOS_DEVELOPER_ID_P12 (+ _PASSWORD), with APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_PASSWORD (an app-specific password)
@@ -54,6 +55,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: write # scripts/release-superseded.sh may start a run from main
     outputs:
       skip: ${{ steps.pick.outputs.skip }}
       version: ${{ steps.pick.outputs.version }}
@@ -62,6 +64,11 @@ jobs:
       prerelease: ${{ steps.pick.outputs.prerelease }}
       changes: ${{ steps.pick.outputs.changes }}
     steps:
+      # Only for scripts/release-superseded.sh.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
       - name: Pick the version
         id: pick
         env:
@@ -101,6 +108,12 @@ jobs:
           if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
             echo "::error::\"$VERSION\" is not a version like 0.2.0 or 0.2.0-beta.1."
             exit 1
+          fi
+          # A newer commit on main is released instead (see the top of this file).
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ] \
+            && [ "$(scripts/release-superseded.sh "$R" "$GITHUB_SHA" "$VERSION")" = true ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           TAG="v$VERSION"
           if gh release view "$TAG" --repo "$R" >/dev/null 2>&1; then
@@ -398,6 +411,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write # scripts/release-superseded.sh may start a run from main
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
@@ -405,7 +419,7 @@ jobs:
       CHANGES: ${{ needs.version.outputs.changes }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      # Only for scripts/release-notes.sh, which writes the notes with the download buttons.
+      # For scripts/release-notes.sh, which writes the notes with the download buttons, and scripts/release-superseded.sh.
       - uses: actions/checkout@v7
         with:
           sparse-checkout: scripts
@@ -415,7 +429,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # main may have moved on while the apps were built: then the newer release goes out instead of this one.
+      - name: Check that this is still the newest commit on main
+        id: newest
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        run: echo "superseded=$(scripts/release-superseded.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$VERSION")" >> "$GITHUB_OUTPUT"
+
       - name: Publish the release
+        if: steps.newest.outputs.superseded != 'true'
         working-directory: dist
         run: |
           sha256sum Tabwise-* > SHA256SUMS.txt

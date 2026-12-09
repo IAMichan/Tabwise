@@ -1,0 +1,29 @@
+[package]
+name = "tabwise-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tabwise's engine: llama.cpp (llama-server) on this computer, the prompt, and turning model output into suggestions."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml = "0.8"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+dirs = "5"
+# A fresh secret for llama-server on every start.
+getrandom = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+flate2 = "1"
+tar = "0.4"
+libc = "0.2"

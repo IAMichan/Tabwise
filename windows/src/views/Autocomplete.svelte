@@ -12,6 +12,7 @@
   import Playground from "./AutocompletePlayground.svelte";
   import StatusRow from "./StatusRow.svelte";
   import { locale, tr } from "../lib/i18n.svelte";
+  import logo from "../../src-tauri/icons/128x128.png";
 
   type Tab = "general" | "apps" | "style" | "playground" | "stats";
   /// The page this shows (`AutocompleteSettingsSection(page:)` on the Mac).
@@ -110,6 +111,26 @@
     }
   }
 
+  /// The line under the switch: whether it runs, and with what.
+  function heroLine(st: AutocompleteStatus | null): string {
+    if (!ac.enabled) return tr("Uit", "Off");
+    switch (st?.state) {
+      case "ready": return tr("Actief in elke app · {engine}", "Active in every app · {engine}", { engine: st.engine });
+      case "paused": return tr("Gepauzeerd · {engine}", "Paused · {engine}", { engine: st.engine });
+      default: return statusLine(st);
+    }
+  }
+
+  function heroTone(st: AutocompleteStatus | null): string {
+    if (!ac.enabled) return "";
+    switch (st?.state) {
+      case "ready": return "unread";
+      case "paused": case "checking": return "waiting";
+      case "noModel": case "unsupported": return "error";
+      default: return "";
+    }
+  }
+
   // Een app staat aan als zijn eigen schakelaar aan staat, of "Standaard" en niet standaard uit.
   function appOn(id: string): boolean {
     const rule = appRule(ac, id);
@@ -176,38 +197,44 @@
 
 
 {#if tab === "general"}
-  <!-- The Mac's first tab (`enableSection`): "Type less, in any app" with its line, the switch, how it stands; the model,
-       suggestions and keys follow once it is on. -->
-  <h3>{tr("Typ minder, in elke app", "Type less, in any app")}</h3>
-  <div class="group">
-    <label class="row">
-      <span>
-        {tr("Zinnen aanvullen terwijl je typt", "Complete sentences as you type")}<br />
-        <small class="faint">
-          {tr(
-            "{word} neemt het volgende woord, {all} alles. Doortypen wat er staat houdt de rest; elke andere toets stuurt het weg.",
-            "{word} takes the next word, {all} everything. Typing what's there keeps the rest; any other key dismisses it.",
-            { word: ac.acceptWord || "Tab", all: ac.acceptAll || "Shift+Tab" },
-          )}
-        </small>
+  <!-- The Mac's first card (`enableSection`): Tabwise's icon, the switch, a line on what runs, Pause, and the keys that
+       take a suggestion. The tray count follows on its own card; the model, suggestions and keys once it is on. -->
+  <section class="hero" aria-label={tr("Aanvullen", "Autocomplete")}>
+    <label class="hero-main">
+      <img src={logo} alt="" width="40" height="40" />
+      <span class="hero-text">
+        <span class="hero-title">{tr("Zinnen aanvullen terwijl je typt", "Complete sentences as you type")}</span>
+        {#if info?.autocomplete}
+          <span class="hero-status"><span class="dot {heroTone(status)}"></span>{heroLine(status)}</span>
+        {/if}
       </span>
-      <input type="checkbox" role="switch" checked={ac.enabled} disabled={!info?.autocomplete} onchange={(e) => save({ enabled: e.currentTarget.checked })} />
+      {#if info?.autocomplete && ac.enabled && (status?.state === "ready" || status?.state === "paused")}
+        {#if view?.paused}
+          <button onclick={async (e) => { e.preventDefault(); view = await autocomplete.resume(); }}>{tr("Hervat", "Resume")}</button>
+        {:else}
+          <button onclick={async (e) => { e.preventDefault(); view = await autocomplete.pause(60); }}>{tr("Pauzeer een uur", "Pause for an hour")}</button>
+        {/if}
+      {/if}
+      <input type="checkbox" role="switch" aria-label={tr("Zinnen aanvullen terwijl je typt", "Complete sentences as you type")} checked={ac.enabled} disabled={!info?.autocomplete} onchange={(e) => save({ enabled: e.currentTarget.checked })} />
     </label>
     {#if info?.autocomplete && ac.enabled}
-      <div class="row">
-        <span>
-          {statusLine(status)}
-          {#if status?.detail}<br /><small class={status.state === "noModel" ? "err" : "faint"}>{status.detail}</small>{/if}
-        </span>
-        {#if view?.paused}
-          <button onclick={async () => (view = await autocomplete.resume())}>{tr("Hervat", "Resume")}</button>
-        {:else}
-          <span class="inline">
-            <button onclick={async () => (view = await autocomplete.pause(60))}>{tr("Pauzeer een uur", "Pause for an hour")}</button>
-            <button onclick={async () => (view = await autocomplete.pause(null))}>{tr("Pauzeer", "Pause")}</button>
-          </span>
-        {/if}
+      <div class="keys">
+        <span><kbd>{ac.acceptWord || "Tab"}</kbd>{tr("volgend woord", "next word")}</span>
+        {#if ac.acceptAll !== ""}<span><kbd>{ac.acceptAll || "Shift+Tab"}</kbd>{tr("hele zin", "whole sentence")}</span>{/if}
+        <span><kbd>Esc</kbd>{tr("wegsturen", "dismiss")}</span>
+        <span class="keep">{tr("Doortypen houdt de rest", "Typing what's there keeps the rest")}</span>
       </div>
+    {/if}
+  </section>
+  {#if info?.autocomplete && ac.enabled && (status?.state === "noModel" || status?.state === "unsupported")}
+    <div class="notice" role="status">
+      <span class="sign"><Ico name="alert-fill" size={18} /></span>
+      <span class="text"><strong>{statusLine(status)}</strong>{#if status.detail}<small>{status.detail}</small>{/if}</span>
+    </div>
+  {/if}
+  {#if info?.autocomplete && ac.enabled}
+    <h3>{tr("Systeemvak", "Tray")}</h3>
+    <div class="group">
       <label class="row">
         <span>
           {tr("Woorden van vandaag in de tooltip van het systeemvak", "Words today in the tray tooltip")}<br />
@@ -215,8 +242,8 @@
         </span>
         <input type="checkbox" role="switch" checked={!!ac.menuBarCount} onchange={(e) => save({ menuBarCount: e.currentTarget.checked })} />
       </label>
-    {/if}
-  </div>
+    </div>
+  {/if}
   {#if ac.enabled}
   <h3>{tr("Model", "Model")}</h3>
   <div class="group">
@@ -619,6 +646,28 @@
 {/if}
 
 <style>
+  /* The first card (`enableSection` on the Mac): the switch with Tabwise's icon, then the keys on a darker strip. */
+  .hero { margin-top: var(--space-24); background: var(--surface); border: 1px solid var(--separator); border-radius: var(--radius-panel); overflow: hidden; }
+  .hero-main { display: flex; align-items: center; gap: var(--space-16); padding: var(--space-16); cursor: default; }
+  .hero-main img { width: 40px; height: 40px; flex: none; border-radius: 9px; }
+  .hero-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .hero-title { font: var(--text-title); color: var(--paper); }
+  .hero-status { display: flex; align-items: center; gap: var(--space-6); font: var(--text-detail); color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hero-status .dot { background: var(--text3); }
+  .hero-status .dot.unread { background: var(--mint); box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint) 20%, transparent); }
+  .hero-status .dot.waiting { background: var(--amber); }
+  .hero-status .dot.error { background: var(--coral); }
+  .hero-main button { height: 26px; padding: 0 var(--space-12); border: none; border-radius: var(--radius-chip); background: var(--settings-fill); color: var(--text-strong); font: var(--text-control); }
+  .hero-main button:hover { background: var(--settings-control); }
+  .keys { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8) var(--space-24); padding: var(--space-8) var(--space-16); border-top: 1px solid var(--separator); background: var(--well); font: var(--text-detail); color: var(--text2); }
+  .keys > span { display: inline-flex; align-items: center; gap: var(--space-8); }
+  .keys .keep { margin-left: auto; color: var(--text3); }
+  kbd { display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 var(--space-6); font: var(--text-label); color: var(--paper); background: var(--smoke); border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: var(--radius-chip); }
+  /* Something that stands in the way: an amber sign on an amber wash. */
+  .notice { display: flex; align-items: flex-start; gap: var(--space-12); margin-top: var(--space-12); padding: var(--space-12) var(--space-16); border-radius: var(--radius-card); background: color-mix(in srgb, var(--amber) 9%, transparent); border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent); }
+  .notice .sign { color: var(--amber); flex: none; display: grid; margin-top: 1px; }
+  .notice .text { display: flex; flex-direction: column; gap: 2px; font: var(--text-body); }
+  .notice small { font: var(--text-detail); color: var(--text2); }
   .column { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; }
   .column textarea { width: 100%; box-sizing: border-box; }
   .detail { padding: 4px 0 10px 14px; border-bottom: 1px solid var(--line); }

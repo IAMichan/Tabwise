@@ -4,6 +4,14 @@ import Foundation
 
 let autocompleteTranslations: [AppLanguage: [String: String]] = [
     .nl: [
+        "autocomplete.hero.on": "Actief in elke app",
+        "autocomplete.offShort": "Uit",
+        "autocomplete.keys.word": "volgend woord",
+        "autocomplete.keys.all": "hele zin",
+        "autocomplete.keys.dismiss": "wegsturen",
+        "autocomplete.keys.keepTyping": "Doortypen houdt de rest",
+        "autocomplete.section.menuBar": "Menubalk",
+        "autocomplete.modelFile.manage": "Beheer",
         "autocomplete.about.add": "Toevoegen",
         "autocomplete.about.info": "Feiten over jou, één per regel: je naam, je werk, de mensen aan wie je schrijft, je adres. De feiten die passen bij wat je schrijft gaan mee met elke suggestie, plus de eerste drie van de lijst. Ze blijven op deze Mac, tenzij je een model buiten deze Mac koos.",
         "autocomplete.about.off": "Feiten over jou staat uit onder Context: deze feiten gaan nu niet mee.",
@@ -331,6 +339,14 @@ let autocompleteTranslations: [AppLanguage: [String: String]] = [
         "autocomplete.download.notGGUF": "Het gedownloade bestand is geen GGUF-model en is weggegooid."
     ],
     .en: [
+        "autocomplete.hero.on": "Active in every app",
+        "autocomplete.offShort": "Off",
+        "autocomplete.keys.word": "next word",
+        "autocomplete.keys.all": "whole sentence",
+        "autocomplete.keys.dismiss": "dismiss",
+        "autocomplete.keys.keepTyping": "Typing what's there keeps the rest",
+        "autocomplete.section.menuBar": "Menu bar",
+        "autocomplete.modelFile.manage": "Manage",
         "autocomplete.about.add": "Add",
         "autocomplete.about.info": "Facts about you, one per line: your name, your work, the people you write to, your address. The ones that fit what you are writing go along with each suggestion, plus the first three of the list. They stay on this Mac, unless you chose a model outside it.",
         "autocomplete.about.off": "Facts about you is off under Context: these facts do not go along now.",
@@ -658,6 +674,14 @@ let autocompleteTranslations: [AppLanguage: [String: String]] = [
         "autocomplete.download.notGGUF": "The downloaded file is not a GGUF model and was discarded."
     ],
     .de: [
+        "autocomplete.hero.on": "Aktiv in jeder App",
+        "autocomplete.offShort": "Aus",
+        "autocomplete.keys.word": "nächstes Wort",
+        "autocomplete.keys.all": "ganzer Satz",
+        "autocomplete.keys.dismiss": "verwerfen",
+        "autocomplete.keys.keepTyping": "Weitertippen behält den Rest",
+        "autocomplete.section.menuBar": "Menüleiste",
+        "autocomplete.modelFile.manage": "Verwalten",
         "autocomplete.about.add": "Hinzufügen",
         "autocomplete.about.info": "Fakten über dich, einer pro Zeile: dein Name, deine Arbeit, die Menschen, denen du schreibst, deine Adresse. Die zum Text passenden gehen mit jedem Vorschlag mit, dazu die ersten drei der Liste. Sie bleiben auf diesem Mac, außer du hast ein Modell außerhalb gewählt.",
         "autocomplete.about.off": "Fakten über dich ist unter Kontext aus: diese Fakten gehen jetzt nicht mit.",
@@ -985,6 +1009,14 @@ let autocompleteTranslations: [AppLanguage: [String: String]] = [
         "autocomplete.download.notGGUF": "Die geladene Datei ist kein GGUF-Modell und wurde verworfen."
     ],
     .fr: [
+        "autocomplete.hero.on": "Actif dans toutes les apps",
+        "autocomplete.offShort": "Désactivé",
+        "autocomplete.keys.word": "mot suivant",
+        "autocomplete.keys.all": "phrase entière",
+        "autocomplete.keys.dismiss": "ignorer",
+        "autocomplete.keys.keepTyping": "Continuer à taper garde le reste",
+        "autocomplete.section.menuBar": "Barre des menus",
+        "autocomplete.modelFile.manage": "Gérer",
         "autocomplete.about.add": "Ajouter",
         "autocomplete.about.info": "Des faits sur vous, un par ligne : votre nom, votre travail, les personnes à qui vous écrivez, votre adresse. Ceux qui correspondent à ce que vous écrivez accompagnent chaque suggestion, plus les trois premiers de la liste. Ils restent sur ce Mac, sauf si vous avez choisi un modèle extérieur.",
         "autocomplete.about.off": "Faits sur vous est désactivé sous Contexte : ces faits ne sont pas envoyés.",
@@ -1312,6 +1344,14 @@ let autocompleteTranslations: [AppLanguage: [String: String]] = [
         "autocomplete.download.notGGUF": "Le fichier téléchargé n’est pas un modèle GGUF et a été supprimé."
     ],
     .es: [
+        "autocomplete.hero.on": "Activo en todas las apps",
+        "autocomplete.offShort": "Desactivado",
+        "autocomplete.keys.word": "siguiente palabra",
+        "autocomplete.keys.all": "frase entera",
+        "autocomplete.keys.dismiss": "descartar",
+        "autocomplete.keys.keepTyping": "Seguir escribiendo conserva el resto",
+        "autocomplete.section.menuBar": "Barra de menús",
+        "autocomplete.modelFile.manage": "Gestionar",
         "autocomplete.about.add": "Añadir",
         "autocomplete.about.info": "Datos sobre ti, uno por línea: tu nombre, tu trabajo, las personas a las que escribes, tu dirección. Los que encajan con lo que escribes van con cada sugerencia, más los tres primeros de la lista. Se quedan en este Mac, salvo que elijas un modelo de fuera.",
         "autocomplete.about.off": "Datos sobre ti está desactivado en Contexto: estos datos no se envían ahora.",

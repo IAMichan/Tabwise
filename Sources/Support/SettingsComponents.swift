@@ -54,6 +54,35 @@ struct StatusRow<Trailing: View>: View {
     }
 }
 
+/// Something that stands in the way, on a card of notices: an amber sign, a title, a line under it and what settles it.
+struct NoticeRow<Trailing: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: TabwiseTheme.Spacing.md) {
+            Image(icon: "exclamationmark.triangle.fill")
+                .font(TabwiseTheme.font(15))
+                .foregroundStyle(TabwiseTheme.amber)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: TabwiseTheme.Spacing.xxs) {
+                Text(title).fontWeight(.medium)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(TabwiseTheme.TextStyle.detail)
+                        .foregroundStyle(TabwiseTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: TabwiseTheme.Spacing.md)
+            HStack(spacing: TabwiseTheme.Spacing.sm) { trailing() }.controlSize(.small)
+        }
+        .padding(.vertical, TabwiseTheme.Spacing.xxs)
+    }
+}
+
 /// A title with its explanation under it.
 struct SettingRowText: View {
     let title: String

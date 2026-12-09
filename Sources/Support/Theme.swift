@@ -18,6 +18,11 @@ enum TabwiseTheme {
     static let well = Color(nsColor: .textBackgroundColor).opacity(0.6)
     /// A faint fill, behind a tag.
     static let smoke = Color.primary.opacity(0.07)
+    /// The tint of buttons, menus and pickers on the Settings pages: the text color, so they read as quiet controls and
+    /// not in the accent (which macOS would otherwise give every button on a form).
+    static let controlTint = Color.primary
+    /// The fill of the selected page in the sidebar.
+    static let selection = Color.primary.opacity(0.09)
 
     /// The colors of Tabwise's icon (scripts/make-icon.py): ink and cream, with a coral Tab stop. Each follows the
     /// Mac's light or dark appearance, as the icon does.
@@ -101,7 +106,19 @@ extension View {
     func settingsDependent() -> some View { padding(.leading, TabwiseTheme.Spacing.lg) }
 
     /// A small switch, for a toggle in a list row.
-    func compactSwitch() -> some View { toggleStyle(.switch).controlSize(.mini) }
+    func compactSwitch() -> some View { toggleStyle(.tabwiseSwitch).controlSize(.mini) }
+}
+
+/// A switch in Tabwise's coral. The Settings pages tint everything else neutral (`TabwiseTheme.controlTint`), so the
+/// accent marks only what is on, not every button and menu.
+struct TabwiseSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration).toggleStyle(.switch).tint(TabwiseTheme.Brand.accent)
+    }
+}
+
+extension ToggleStyle where Self == TabwiseSwitchStyle {
+    static var tabwiseSwitch: TabwiseSwitchStyle { TabwiseSwitchStyle() }
 }
 
 extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle {

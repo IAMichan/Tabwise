@@ -14,20 +14,9 @@ extension AutocompleteSettingsTab {
         switch self {
         case .general: return "gearshape.fill"
         case .apps: return "square.grid.2x2.fill"
-        case .style: return "text.quote"
+        case .style: return "text.bubble.fill"
         case .playground: return "keyboard.fill"
         case .stats: return "chart.bar.fill"
-        }
-    }
-
-    /// One line under the page's title: what the page is for.
-    var lead: String {
-        switch self {
-        case .general: return tr("settings.lead.general")
-        case .apps: return tr("settings.lead.apps")
-        case .style: return tr("settings.lead.style")
-        case .playground: return tr("settings.lead.playground")
-        case .stats: return tr("settings.lead.stats")
         }
     }
 }

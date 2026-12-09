@@ -19,6 +19,8 @@ struct AutocompleteSettingsSection: View {
     @State private var filter: AppFilter = .all
     @State private var newSite = ""
     @State private var customLink = ""
+    /// Counts up every few seconds while the page is open, so the notices are looked at again.
+    @State private var checkTick = 0
 
     enum AppFilter: String, CaseIterable, Identifiable {
         case all, on, off
@@ -78,36 +80,117 @@ struct AutocompleteSettingsSection: View {
         }
     }
 
-    /// The switch and how it is doing; what completing is sits behind the ⓘ.
-    private var enableSection: some View {
+    /// The switch and how it is doing, on one card at the top: Tabwise's icon, the switch, a line on what runs, Pause, and
+    /// the keys that take a suggestion. What completing is sits behind the ⓘ. What stands in the way follows on its own
+    /// card; the menu bar count on its own.
+    @ViewBuilder private var enableSection: some View {
         Section {
-            SettingToggle(tr("autocomplete.enable"), detail: tr("autocomplete.enableDetail", store.prefs.acceptWord.label, store.prefs.acceptAll.label),
-                          isOn: $store.prefs.enabled)
+            hero
+            if store.prefs.enabled {
+                keyHints
+                status
+            }
+        }
+        // Picks up Accessibility the moment it is switched on in System Settings, and looks again every few seconds at
+        // what stands in the way, so a notice goes away once it is solved.
+        .onAppear { PermissionMonitor.shared.watch() }
+        .onDisappear { PermissionMonitor.shared.unwatch() }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                checkTick &+= 1
+            }
+        }
+        if store.prefs.enabled {
+            noticesSection
+            Section(tr("autocomplete.section.menuBar")) {
+                SettingToggle(tr("autocomplete.menuBarCount"), detail: tr("autocomplete.menuBarCountDetail"), isOn: $store.prefs.menuBarCount)
+            }
+        }
+    }
+
+    private var hero: some View {
+        HStack(spacing: TabwiseTheme.Spacing.lg) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 40, height: 40)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: TabwiseTheme.Spacing.xs) {
+                    Text(tr("autocomplete.enable")).font(.headline)
+                    SettingsInfoButton(text: tr("autocomplete.hero.detail"))
+                }
+                if let line = heroLine {
+                    HStack(spacing: TabwiseTheme.Spacing.sm) {
+                        Circle()
+                            .fill(line.color)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(line.text)
+                            .font(TabwiseTheme.TextStyle.detail)
+                            .foregroundStyle(TabwiseTheme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            }
+            Spacer(minLength: TabwiseTheme.Spacing.md)
+            if store.prefs.enabled, autocomplete.state == .ready {
+                Button(autocomplete.isPausedEverywhere ? tr("autocomplete.resume") : tr("autocomplete.pause")) {
+                    autocomplete.togglePauseEverywhere()
+                }
+            }
+            Toggle(tr("autocomplete.enable"), isOn: $store.prefs.enabled)
+                .labelsHidden()
                 .onChange(of: store.prefs.enabled) { _, on in
                     if on, !autocomplete.trusted { autocomplete.askForAccessibility() }
                     autocomplete.refresh()
                 }
-            if store.prefs.enabled {
-                status
-                obstacles
-                personalHints
-                SettingToggle(tr("autocomplete.menuBarCount"), detail: tr("autocomplete.menuBarCountDetail"), isOn: $store.prefs.menuBarCount)
-            }
-        } header: {
-            SettingsSectionTitle(tr("autocomplete.hero.title"), info: tr("autocomplete.hero.detail"))
         }
-        // Picks up Accessibility the moment it is switched on in System Settings.
-        .onAppear { PermissionMonitor.shared.watch() }
-        .onDisappear { PermissionMonitor.shared.unwatch() }
+        .padding(.vertical, TabwiseTheme.Spacing.xs)
+    }
+
+    /// The line under the switch: whether it runs, and with which model.
+    private var heroLine: (text: String, color: Color)? {
+        guard store.prefs.enabled else { return (tr("autocomplete.offShort"), TabwiseTheme.textTertiary) }
+        guard autocomplete.state == .ready else { return nil }
+        let model = autocomplete.activeModel.map { " · \($0.title), \(sourceLabel($0))" } ?? ""
+        return autocomplete.isPausedEverywhere
+            ? (tr("autocomplete.paused") + model, TabwiseTheme.amber)
+            : (tr("autocomplete.hero.on") + model, TabwiseTheme.mint)
+    }
+
+    /// The keys that take a suggestion, as keycaps.
+    private var keyHints: some View {
+        HStack(spacing: TabwiseTheme.Spacing.lg + 4) {
+            keyHint(store.prefs.acceptWord.label, tr("autocomplete.keys.word"))
+            if !store.prefs.acceptAll.label.isEmpty { keyHint(store.prefs.acceptAll.label, tr("autocomplete.keys.all")) }
+            keyHint("esc", tr("autocomplete.keys.dismiss"))
+            Spacer(minLength: TabwiseTheme.Spacing.md)
+            Text(tr("autocomplete.keys.keepTyping"))
+                .foregroundStyle(TabwiseTheme.textTertiary)
+                .lineLimit(1)
+        }
+        .font(TabwiseTheme.TextStyle.detail)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func keyHint(_ key: String, _ text: String) -> some View {
+        HStack(spacing: TabwiseTheme.Spacing.sm) {
+            Keycap(label: key)
+            Text(text).foregroundStyle(TabwiseTheme.textSecondary).fixedSize()
+        }
     }
 
     // MARK: Status
 
+    /// How it stands, when it does not simply run: that line sits under the switch.
     @ViewBuilder private var status: some View {
         switch autocomplete.state {
         case .noAccess:
             StatusRow(title: tr("autocomplete.access"), detail: tr("autocomplete.accessDetail"), state: .warning) {
                 Button(tr("flow.settings.allow")) { autocomplete.openAccessibilitySettings() }
+                    .buttonStyle(.tabwiseProminent)
             }
         case .noModel:
             StatusRow(title: tr("autocomplete.noModel"), detail: tr("autocomplete.noModelDetail"), state: .warning) {
@@ -124,38 +207,44 @@ struct AutocompleteSettingsSection: View {
             }
         case .loading:
             StatusRow(title: tr("autocomplete.loading"), detail: autocomplete.activeModel?.title ?? "", state: .todo) { ProgressView().controlSize(.small) }
-        case .ready:
-            StatusRow(title: autocomplete.isPausedEverywhere ? tr("autocomplete.paused") : tr("autocomplete.ready"),
-                      detail: autocomplete.activeModel.map { "\($0.title) · \(sourceLabel($0))" } ?? "",
-                      state: autocomplete.isPausedEverywhere ? .todo : .done) {
-                Button(autocomplete.isPausedEverywhere ? tr("autocomplete.resume") : tr("autocomplete.pause")) { autocomplete.togglePauseEverywhere() }
-            }
-        case .off:
+        case .ready, .off:
             EmptyView()
         }
     }
 
-    /// What elsewhere on the Mac stands in the way: Secure Input held by another app, and macOS's own predictions. Looked at
-    /// again every few seconds while Settings is open, so a row goes away once it is solved.
-    private var obstacles: some View {
-        TimelineView(.tabwiseTicks(every: 3)) { _ in
-            let secure = CompletionSystemChecks.secureInput()
-            if secure.on {
-                StatusRow(title: tr("autocomplete.secureInput"),
-                          detail: secure.holder.map { tr("autocomplete.secureInputBy", $0) } ?? tr("autocomplete.secureInputUnknown"),
-                          state: .warning) { EmptyView() }
-            }
-            if CompletionSystemChecks.inlinePredictionsOn {
-                StatusRow(title: tr("autocomplete.inlinePrediction"), detail: tr("autocomplete.inlinePredictionDetail"), state: .todo) {
-                    HStack {
-                        Button(tr("autocomplete.inlinePrediction.turnOff")) { CompletionSystemChecks.turnOffInlinePredictions() }
-                        Button(tr("autocomplete.inlinePrediction.open")) {
-                            if let url = CompletionSystemChecks.keyboardSettings { NSWorkspace.shared.open(url) }
+    /// What elsewhere on the Mac stands in the way (Secure Input held by another app, macOS's own predictions), as notices
+    /// on one amber card; under it what would make suggestions sound like the user.
+    @ViewBuilder private var noticesSection: some View {
+        let _ = checkTick
+        let secure = CompletionSystemChecks.secureInput()
+        let predictions = CompletionSystemChecks.inlinePredictionsOn
+        if secure.on || predictions {
+                Section {
+                    if secure.on {
+                        NoticeRow(title: tr("autocomplete.secureInput"),
+                                  detail: secure.holder.map { tr("autocomplete.secureInputBy", $0) } ?? tr("autocomplete.secureInputUnknown")) {
+                            EmptyView()
+                        }
+                    }
+                    if predictions {
+                        NoticeRow(title: tr("autocomplete.inlinePrediction"), detail: tr("autocomplete.inlinePredictionDetail")) {
+                            Button(tr("autocomplete.inlinePrediction.open")) {
+                                if let url = CompletionSystemChecks.keyboardSettings { NSWorkspace.shared.open(url) }
+                            }
+                            .buttonStyle(.borderless)
+                            Button(tr("autocomplete.inlinePrediction.turnOff")) { CompletionSystemChecks.turnOffInlinePredictions() }
                         }
                     }
                 }
-            }
         }
+        if hasPersonalHints {
+            Section { personalHints }
+        }
+    }
+
+    private var hasPersonalHints: Bool {
+        !store.prefs.personalHintsDismissed
+            && (!store.prefs.learn || store.prefs.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     /// What makes suggestions sound like the user, when it is missing: learning from their writing (off in settings stored
@@ -239,14 +328,18 @@ struct AutocompleteSettingsSection: View {
             }
             .onChange(of: store.prefs.modelPath) { _, _ in autocomplete.refresh() }
             if !isRemote {
-                // The file actions are rarely needed: one quiet menu instead of a row of three buttons.
+                // Where the model is, and the file actions, which are rarely needed, in one quiet menu.
                 LabeledContent(tr("autocomplete.modelFile")) {
-                    Menu { modelFileButtons } label: { Image(icon: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help(tr("autocomplete.modelFile"))
-                        .accessibilityLabel(tr("autocomplete.modelFile"))
+                    HStack(spacing: TabwiseTheme.Spacing.md) {
+                        if let active = autocomplete.activeModel {
+                            Text(sourceLabel(active))
+                                .font(TabwiseTheme.TextStyle.detail)
+                                .foregroundStyle(TabwiseTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Menu(tr("autocomplete.modelFile.manage")) { modelFileButtons }
+                            .fixedSize()
+                    }
                 }
             }
             if !isRemote, !store.prefs.modelPath.hasPrefix(CompletionSource.brainPrefix) {

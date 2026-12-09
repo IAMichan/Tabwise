@@ -94,6 +94,11 @@ enum AutocompleteField {
                          label: attrs[kAXDescriptionAttribute] as? String,
                          editable: editableAncestor != nil || editableFlag,
                          hasValue: value != nil) else { return nil }
+        // An open or save dialog: a file name or a folder path is not prose (see `CompletionFieldKind.isFileDialog`).
+        let window = elementValue(attrs[kAXWindowAttribute])
+        let windowAttrs = window.map { copyAttributes($0, names: Self.windowAttributeNames) } ?? [:]
+        guard !inFileDialog(window: window, windowAttrs: windowAttrs, topLevel: elementValue(attrs["AXTopLevelUIElement"]), pid: pid)
+        else { return nil }
         let flip = { (rect: CGRect) in CGRect(x: rect.minX, y: screenHeight - rect.maxY, width: rect.width, height: rect.height) }
 
         var snapshot: AutocompleteFieldSnapshot
@@ -128,8 +133,7 @@ enum AutocompleteField {
             snapshot.textColor = font.color
         }
         var windowFrame: CGRect?
-        if let window = elementValue(attrs[kAXWindowAttribute]) {
-            let windowAttrs = copyAttributes(window, names: Self.windowAttributeNames)
+        if window != nil {
             snapshot.windowTitle = windowAttrs[kAXTitleAttribute] as? String
             if let origin = cgPointValue(windowAttrs[kAXPositionAttribute]), let size = cgSizeValue(windowAttrs[kAXSizeAttribute]) {
                 windowFrame = flip(CGRect(origin: origin, size: size))
@@ -159,9 +163,34 @@ enum AutocompleteField {
         kAXValueAttribute, kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute,
         kAXIdentifierAttribute, kAXDescriptionAttribute, "AXEditableAncestor", "AXEditable",
         kAXSelectedTextRangeAttribute, kAXWindowAttribute, kAXPositionAttribute, kAXSizeAttribute,
-        kAXPlaceholderValueAttribute,
+        kAXPlaceholderValueAttribute, "AXTopLevelUIElement",
     ]
-    private static let windowAttributeNames: [String] = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute]
+    private static let windowAttributeNames: [String] = [
+        kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXIdentifierAttribute, kAXRoleAttribute, kAXParentAttribute,
+    ]
+    private static let dialogAttributeNames: [String] = [kAXIdentifierAttribute, kAXRoleAttribute, kAXParentAttribute]
+
+    /// Whether the field is in an open or save dialog: its window, or the sheet it is in (a save sheet, or Go to Folder on top of
+    /// a dialog) and the window that sheet hangs from. Mostly costs nothing: the window's attributes are read anyway, and the
+    /// top-level element is the window itself outside a sheet. Sandboxed apps show their dialogs from a service of their own.
+    private static func inFileDialog(window: AXUIElement?, windowAttrs: [String: CFTypeRef], topLevel: AXUIElement?, pid: pid_t) -> Bool {
+        if NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.hasPrefix(CompletionFieldKind.fileDialogService) == true {
+            return true
+        }
+        var identifiers = [windowAttrs[kAXIdentifierAttribute] as? String]
+        func addParent(of attrs: [String: CFTypeRef]) {
+            guard attrs[kAXRoleAttribute] as? String == kAXSheetRole, let parent = elementValue(attrs[kAXParentAttribute]) else { return }
+            let identifier: String? = attribute(parent, kAXIdentifierAttribute)
+            identifiers.append(identifier)
+        }
+        addParent(of: windowAttrs)
+        if let topLevel, window.map({ !CFEqual($0, topLevel) }) ?? true {
+            let topAttrs = copyAttributes(topLevel, names: dialogAttributeNames)
+            identifiers.append(topAttrs[kAXIdentifierAttribute] as? String)
+            addParent(of: topAttrs)
+        }
+        return CompletionFieldKind.isFileDialog(identifiers)
+    }
     private static let siteAttributeNames: [String] = [kAXRoleAttribute, kAXParentAttribute, kAXURLAttribute]
     private static let codeAttributeNames: [String] = ["AXDOMClassList", kAXParentAttribute]
 

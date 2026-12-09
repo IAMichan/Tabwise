@@ -62,7 +62,7 @@ impl WordGate {
     pub fn step(&mut self, text: &str, token: &str, p: f32) -> Step {
         if !self.first_done {
             let has_word = text.chars().any(char::is_alphanumeric);
-            if !(has_word && !continues_word(token)) {
+            if !has_word || continues_word(token) {
                 self.word *= p;
                 return Step::Admit;
             }

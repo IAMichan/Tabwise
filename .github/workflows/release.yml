@@ -5,7 +5,7 @@
 # .github) becomes a release, and the apps install it by themselves. The version goes up by one patch (0.2.0 › 0.2.1);
 # a pull request labelled "release: minor" or "release: major" bumps that part instead, and "release: skip" makes no
 # release. Pull requests merged while a release builds go out together in the next one. The release notes list the
-# pull requests since the previous release.
+# pull requests since the previous release, under download buttons (scripts/release-notes.sh).
 # By hand: Actions › Release › Run workflow, with a version (0.3.0, or 0.3.0-beta.1 for a pre-release) or empty for the
 # next patch. Pushing a tag v<version> yourself does the same. The run tags the commit it builds as v<version>.
 # When a workflow file on main changes while a run builds, GitHub refuses to let the workflow's token publish the older
@@ -405,6 +405,11 @@ jobs:
       CHANGES: ${{ needs.version.outputs.changes }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # Only for scripts/release-notes.sh, which writes the notes with the download buttons.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -415,25 +420,7 @@ jobs:
         run: |
           sha256sum Tabwise-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          : > notes.md
-          if [ -n "$CHANGES" ]; then
-            { echo "## What changed"; echo; printf '%s' "$CHANGES" | base64 -d | sed '/^$/d; s/^/- /'; echo; } >> notes.md
-          fi
-          cat >> notes.md <<NOTES
-          ## Download
-
-          - **Mac** (Apple silicon, macOS 15 or later): \`Tabwise-$VERSION-macOS.dmg\`. Open it and drag Tabwise to Applications.
-          - **Windows** (10 or 11): \`Tabwise-$VERSION-Windows-setup.exe\`. Needs Ollama or LM Studio with a model.
-
-          ## First launch
-
-          - **Mac:** unless the build is notarized, macOS says it cannot check Tabwise. Open **System Settings › Privacy & Security** and click **Open Anyway** next to Tabwise (or run \`xattr -dr com.apple.quarantine /Applications/Tabwise.app\`). Then allow Accessibility and Input Monitoring when Tabwise asks. Every release is signed the same way, so updates keep these permissions.
-          - **Windows:** the installer is not code-signed yet. When SmartScreen warns, click **More info › Run anyway**.
-
-          Already have Tabwise? Nothing to download: from 0.3.0 on it installs this version by itself when you have not used your computer for two minutes. Right away, or on 0.2.x: **Update to …** in the menu bar or tray menu.
-
-          Checksums are in \`SHA256SUMS.txt\`.
-          NOTES
+          "$GITHUB_WORKSPACE/scripts/release-notes.sh" "$VERSION" "$GITHUB_REPOSITORY" . > notes.md
           FLAGS=()
           if [ "$PRERELEASE" = true ]; then FLAGS+=(--prerelease); fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Tabwise $VERSION" \

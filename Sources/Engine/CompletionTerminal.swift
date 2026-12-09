@@ -31,8 +31,9 @@ enum CompletionTerminal {
     /// heredoc's `> ` or anything else: the input line must start with a marker, and the agent's frame must be around it (a
     /// rule or box line above or a footer hint, and a rule, box line or footer hint below).
     static func agentPrompt(before: String, after: String) -> Prompt? {
-        let lines = before.components(separatedBy: "\n")
-        let below = after.components(separatedBy: "\n")
+        let pane = pane(before: before, after: after)
+        let lines = pane.before.components(separatedBy: "\n")
+        let below = pane.after.components(separatedBy: "\n")
         // The input can run over a few lines (wrapped, or Shift-Return); its first line has the marker.
         let lowest = max(lines.count - 8, 0)
         guard let start = (lowest..<lines.count).reversed().first(where: { inputStart(lines[$0]) != nil }) else { return nil }
@@ -53,6 +54,45 @@ enum CompletionTerminal {
         let typed = parts.filter { !$0.isEmpty }.joined(separator: " ")
         let rest = stripTrailingFrame(below.first ?? "")
         return Prompt(before: typed, after: rest)
+    }
+
+    // MARK: Panes
+
+    /// Characters a multiplexer draws its vertical pane borders with (tmux, zellij, Herdr).
+    private static let paneBorders: Set<Character> = ["│", "┃", "║"]
+    /// Rows around the cursor checked for a border that runs down the whole screen.
+    private static let paneRows = 12
+
+    /// The pane the cursor is in, when a multiplexer shows panes side by side (tmux, zellij, Herdr): the terminal gives the
+    /// whole screen, so each line holds a piece of every pane, and the agent's prompt is only the columns between the borders
+    /// left and right of the cursor. A border is a column with a border character in every row around the cursor that reaches
+    /// it (at least four), so an agent's own box, whose sides stop at its top and bottom, is never taken for one. Stacked panes
+    /// need nothing: their border is a rule line like any other. Without such a border, the text as it is.
+    static func pane(before: String, after: String) -> Prompt {
+        let lines = before.components(separatedBy: "\n").map(Array.init)
+        let below = after.components(separatedBy: "\n").map(Array.init)
+        let cursorLine = lines.last ?? []
+        let column = cursorLine.count
+        let rows = lines.dropLast().suffix(paneRows) + [cursorLine + (below.first ?? [])] + below.dropFirst().prefix(paneRows / 2)
+        let width = rows.map(\.count).max() ?? 0
+        guard width > 2 else { return Prompt(before: before, after: after) }
+        let borders = (1..<width).filter { index in
+            let reaching = rows.filter { $0.count > index }
+            return reaching.count >= 4 && reaching.allSatisfy { paneBorders.contains($0[index]) }
+        }
+        let left = borders.last { $0 < column }
+        let right = borders.first { $0 >= column }
+        guard left != nil || right != nil else { return Prompt(before: before, after: after) }
+        let start = (left ?? -1) + 1
+        func cut(_ line: [Character], from: Int, to end: Int?) -> String {
+            let upper = min(end ?? line.count, line.count)
+            return from < upper ? String(line[from..<upper]) : ""
+        }
+        var pieces = lines.dropLast().map { cut($0, from: start, to: right) }
+        pieces.append(cut(cursorLine, from: start, to: column))
+        var rest = [cut(below.first ?? [], from: 0, to: right.map { $0 - column })]
+        rest += below.dropFirst().map { cut($0, from: start, to: right) }
+        return Prompt(before: pieces.joined(separator: "\n"), after: rest.joined(separator: "\n"))
     }
 
     /// What follows the marker on an input line, or nil when the line is not one.

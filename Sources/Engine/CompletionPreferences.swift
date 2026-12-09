@@ -329,6 +329,18 @@ enum CompletionFieldKind {
         "buscar", "búsqueda", "busqueda",
     ]
 
+    /// The accessibility identifiers AppKit gives the windows of `NSSavePanel` and `NSOpenPanel`, in every language.
+    static let fileDialogIdentifiers: Set<String> = ["save-panel", "open-panel"]
+    /// The service that shows open and save dialogs for sandboxed apps, in a process of its own.
+    static let fileDialogService = "com.apple.appkit.xpc.openAndSavePanelService"
+
+    /// Open and save dialogs stay quiet, as in Cotypist: the name of a file or a path to a folder is not prose, and a
+    /// suggestion there would only be taken by accident with Tab, which moves between the dialog's fields.
+    /// - Parameter identifiers: those of the field's window, the sheet it is in, and the window that sheet hangs from.
+    static func isFileDialog(_ identifiers: [String?]) -> Bool {
+        identifiers.contains { $0.map(fileDialogIdentifiers.contains) ?? false }
+    }
+
     /// Whether the focused element is a place to write in: a text field or text area, a rich web editor, or a custom text view
     /// whose text can be set. Never a control, a search box, an address bar or a page that is only read.
     static func isWritable(_ element: Element) -> Bool {

@@ -1,6 +1,8 @@
+import AppKit
 import XCTest
 
-/// British or American spelling, emoticons, the word being typed, coding agent prompts in terminals and their fonts.
+/// British or American spelling, emoticons, the word being typed, coding agent prompts in terminals (also in a multiplexer's
+/// panes) and their fonts, and open and save dialogs.
 final class CompletionCotypistParityTests: XCTestCase {
     // MARK: Spelling
 
@@ -105,6 +107,55 @@ final class CompletionCotypistParityTests: XCTestCase {
     func testCodexPromptWithFooter() {
         let prompt = CompletionTerminal.agentPrompt(before: "› fix the failing", after: "\n\n  ⏎ send   ⌃J newline   100% context left")
         XCTAssertEqual(prompt?.before, "fix the failing")
+    }
+
+    // MARK: Panes side by side (tmux, zellij)
+
+    private func row(_ left: String, _ right: String, width: Int) -> String {
+        left.padding(toLength: width, withPad: " ", startingAt: 0) + "│" + right
+    }
+
+    func testAgentPromptInTheRightPane() {
+        let rule = String(repeating: "─", count: 30)
+        let screen = [
+            row("michan@mac ~ % ls", "⏺ I updated the parser.", width: 20),
+            row("README.md", "", width: 20),
+            row("", rule, width: 20),
+            row("", "> fix the bug in", width: 20),
+        ].joined(separator: "\n")
+        let after = [" the parser", row("", rule, width: 20), row("", "  ? for shortcuts", width: 20)].joined(separator: "\n")
+        let prompt = CompletionTerminal.agentPrompt(before: screen, after: after)
+        XCTAssertEqual(prompt, CompletionTerminal.Prompt(before: "fix the bug in", after: " the parser"))
+    }
+
+    func testAgentPromptInTheLeftPane() {
+        let rule = String(repeating: "─", count: 24)
+        let screen = [
+            row("⏺ Done.", "% ls", width: 24),
+            row(rule, "README.md", width: 24),
+            "> write a test for",
+        ].joined(separator: "\n")
+        let after = ["      │% ", row(rule, "", width: 24), row("  ? for shortcuts", "", width: 24)].joined(separator: "\n")
+        let prompt = CompletionTerminal.agentPrompt(before: screen, after: after)
+        XCTAssertEqual(prompt, CompletionTerminal.Prompt(before: "write a test for", after: ""))
+    }
+
+    func testABoxIsNotAPaneBorder() {
+        let before = "output\n╭──────────────────────────────╮\n│ > explain this error "
+        let after = "  │\n╰──────────────────────────────╯"
+        XCTAssertEqual(CompletionTerminal.pane(before: before, after: after), CompletionTerminal.Prompt(before: before, after: after))
+    }
+
+    // MARK: Open and save dialogs
+
+    func testFileDialogsStayQuiet() {
+        _ = NSApplication.shared
+        // Pinned against AppKit: should macOS rename its panels, this fails instead of suggesting file names again.
+        XCTAssertTrue(CompletionFieldKind.fileDialogIdentifiers.contains(NSSavePanel().accessibilityIdentifier()))
+        XCTAssertTrue(CompletionFieldKind.fileDialogIdentifiers.contains(NSOpenPanel().accessibilityIdentifier()))
+        XCTAssertTrue(CompletionFieldKind.isFileDialog([nil, "save-panel"]))
+        XCTAssertFalse(CompletionFieldKind.isFileDialog(["main", nil]))
+        XCTAssertFalse(CompletionFieldKind.isFileDialog([]))
     }
 
     func testShellIsNotAnAgentPrompt() {

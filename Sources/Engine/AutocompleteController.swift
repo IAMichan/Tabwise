@@ -93,7 +93,7 @@ final class AutocompleteController: ObservableObject {
     private var readToken = 0
 
     /// What is on screen. A change to this or to the other state the hot keys follow (see `tapGate`) registers them at once.
-    private var proposal: Proposal? { didSet { publishTapState() } }
+    private var proposal: Proposal? { didSet { publishTapState(); restartStaleClock() } }
     /// The model request for the text in the field now (`token` is `readToken` when it started).
     private var asking: (token: Int, done: Bool, eager: Bool)?
     /// How the text goes on once the suggestion on screen is taken, written while it is on screen: taking the last word then
@@ -137,7 +137,9 @@ final class AutocompleteController: ObservableObject {
     /// about what is being written.
     private var clipboardSeen: (count: Int, date: Date)?
     private let windowQueue = DispatchQueue(label: "nl.imdigital.tabwise.window", qos: .utility)
-    private var alternatives: [String]? { didSet { publishTapState() } }
+    private var alternatives: [String]? { didSet { publishTapState(); restartStaleClock() } }
+    /// Takes down what is on screen once it has been left alone for `staleSeconds`.
+    private var staleWork: DispatchWorkItem?
     private var refreshWork: DispatchWorkItem?
     private var warmWork: DispatchWorkItem?
     private var selectionWork: DispatchWorkItem?
@@ -830,6 +832,26 @@ final class AutocompleteController: ObservableObject {
         // Whatever Tabwise typed is no longer what the field is checked against.
         lastTyped = nil
         overlay.hide()
+    }
+
+    /// A suggestion, fix, picker or list of other words left alone this long is taken down, as Cotypist does since 2026.5:
+    /// otherwise a Tab pressed minutes later, meant for the app, still takes it. Every key takes what is on screen further or
+    /// clears it, so the clock starts over with each. Wall time, so time the Mac spends asleep counts too.
+    static let staleSeconds: TimeInterval = 60
+
+    private func restartStaleClock() {
+        staleWork?.cancel()
+        staleWork = nil
+        guard proposal != nil || alternatives != nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.proposal != nil || self.alternatives != nil else { return }
+                Log.autocomplete.debug("suggestion left alone for \(Int(Self.staleSeconds)) s: taken down")
+                self.dismiss()
+            }
+        }
+        staleWork = work
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + Self.staleSeconds, execute: work)
     }
 
     private func escaped(in bundleID: String?) {

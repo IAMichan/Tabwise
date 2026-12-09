@@ -1,4 +1,9 @@
-<p align="center"><img src="docs/logo.png" width="128" height="128" alt="Tabwise"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+    <img src="docs/logo.png" width="128" height="128" alt="Tabwise">
+  </picture>
+</p>
 
 # Tabwise
 

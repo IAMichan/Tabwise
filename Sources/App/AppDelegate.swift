@@ -30,22 +30,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Menu bar
 
-    /// The icon's mark in the menu bar: the Tab arrow (→|), its shaft fading in from the left like suggestion text. A
-    /// template, so macOS draws it in the menu bar's own color, light or dark.
+    /// The icon's mark in the menu bar: two faint dots (the suggestion still to come), the Tab arrow and its stop (→|),
+    /// on the grid of scripts/make-icon.py. A template, so macOS draws it in the menu bar's own color, light or dark;
+    /// the dots keep their faintness as transparency.
     private static func menuBarImage() -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             let mid: CGFloat = 9
-            let shaft = NSBezierPath(roundedRect: NSRect(x: 1, y: mid - 1, width: 11.5, height: 2), xRadius: 1, yRadius: 1)
-            NSGraphicsContext.saveGraphicsState()
-            shaft.addClip()
-            NSGradient(starting: NSColor.black.withAlphaComponent(0.3), ending: .black)?.draw(in: shaft.bounds, angle: 0)
-            NSGraphicsContext.restoreGraphicsState()
+            NSColor.black.withAlphaComponent(0.35).setFill()
+            for x: CGFloat in [2, 5] {
+                NSBezierPath(ovalIn: NSRect(x: x - 1, y: mid - 1, width: 2, height: 2)).fill()
+            }
             let arrow = NSBezierPath()
-            arrow.move(to: NSPoint(x: 8.5, y: mid + 4))
-            arrow.line(to: NSPoint(x: 12.5, y: mid))
-            arrow.line(to: NSPoint(x: 8.5, y: mid - 4))
-            arrow.move(to: NSPoint(x: 15.5, y: mid + 5))
-            arrow.line(to: NSPoint(x: 15.5, y: mid - 5))
+            arrow.move(to: NSPoint(x: 8, y: mid))
+            arrow.line(to: NSPoint(x: 12.75, y: mid))
+            arrow.move(to: NSPoint(x: 9.9, y: mid + 3.1))
+            arrow.line(to: NSPoint(x: 13, y: mid))
+            arrow.line(to: NSPoint(x: 9.9, y: mid - 3.1))
+            arrow.move(to: NSPoint(x: 16, y: mid + 3.7))
+            arrow.line(to: NSPoint(x: 16, y: mid - 3.7))
             arrow.lineWidth = 2
             arrow.lineCapStyle = .round
             arrow.lineJoinStyle = .round

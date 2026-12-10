@@ -223,9 +223,6 @@ final class AutocompleteController: ObservableObject {
     private static let clickReadDelay: TimeInterval = 0.4
     /// The clipboard goes into the prompt only this long after it was copied.
     private static let clipboardSeconds: TimeInterval = 5 * 60
-    /// The model leaves memory after this long without a suggestion: a model of several GB held for a quarter of an hour
-    /// after the last key slowed down the rest of the Mac.
-    private static let idleSeconds: UInt64 = 5 * 60
     /// At launch the model loads only after this long, not in the middle of everything else that starts then. A key
     /// before that still loads it at once.
     private static let launchDelay: UInt64 = 45
@@ -396,6 +393,8 @@ final class AutocompleteController: ObservableObject {
         guard next != previous else { return }
         appliedPower = next
         if next.paused || (next.onDemand && !previous.onDemand) { dismiss() }
+        // Unplugged: the half hour plugged in becomes five minutes from now.
+        if next.keepModelSeconds != previous.keepModelSeconds, completer != nil { scheduleUnload() }
         publishTapState()
         if next.lighterModel != previous.lighterModel, lighterModel != nil { refresh() }
     }
@@ -1165,15 +1164,33 @@ final class AutocompleteController: ObservableObject {
 
     private func warmFocusedField() {
         // On battery the context is read in with the first key: a click alone is often just a click.
-        guard power.warms, completer != nil, let app = frontApp, isActive(in: app) else { return }
+        guard power.warms, let model = activeModel, let app = frontApp, isActive(in: app) else { return }
+        // Not loaded (left memory after a while without suggestions): a field to write in loads it now, so the first key does
+        // not wait seconds for it. Not at launch, where `refresh` loads it after `launchDelay`.
+        let loads = completer == nil && Date().timeIntervalSince(Self.launched) >= Double(Self.launchDelay)
+        guard completer != nil || loads else { return }
         // Every click warms: a few clicks in a row in the same app read the field (and run the model) once.
         let now = Date()
         if let last = lastWarm, last.pid == app.processIdentifier, now.timeIntervalSince(last.date) < Self.warmGap { return }
         lastWarm = (app.processIdentifier, now)
         read(in: app) { [weak self] snapshot in
-            guard let self, let snapshot, !snapshot.hasSelection, self.prefs.isEnabled(onSite: snapshot.site), !self.skipsCode(snapshot, in: app),
-                  let completer = self.completer else { return }
-            completer.warm(prompt: self.prompt(for: snapshot, in: app))
+            guard let self, let snapshot, !snapshot.hasSelection, self.prefs.isEnabled(onSite: snapshot.site), !self.skipsCode(snapshot, in: app) else { return }
+            if let completer = self.completer {
+                completer.warm(prompt: self.prompt(for: snapshot, in: app))
+                return
+            }
+            guard loads, self.activeModel?.identity == model.identity else { return }
+            Task {
+                guard let completer = await self.loadedCompleter(for: model) else { return }
+                Log.autocomplete.info("model loaded on focus, before the first key")
+                self.scheduleUnload()
+                // Still in that app: read the field's context in as well.
+                guard self.frontApp?.processIdentifier == app.processIdentifier else { return }
+                self.read(in: app) { [weak self] snapshot in
+                    guard let self, let snapshot, !snapshot.hasSelection else { return }
+                    completer.warm(prompt: self.prompt(for: snapshot, in: app))
+                }
+            }
         }
     }
 
@@ -2057,10 +2074,13 @@ final class AutocompleteController: ObservableObject {
         CompletionAdapterTraining.shared.start(model: target.file, size: Self.fileSize(target.file), base: target.base, examples: examples)
     }
 
+    /// The model leaves memory after `CompletionPower.keepModelSeconds` without a suggestion: half an hour plugged in, five
+    /// minutes on battery.
     private func scheduleUnload() {
         idleTask?.cancel()
+        let seconds = UInt64(power.keepModelSeconds)
         idleTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: Self.idleSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             guard !Task.isCancelled else { return }
             self?.unload()
         }

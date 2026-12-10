@@ -53,6 +53,15 @@ final class CompletionPowerTests: XCTestCase {
         XCTAssertEqual(CompletionPower.plan(prefs: prefs, signals: EnergySignals()), .full, "plugged in, none of it applies")
     }
 
+    func testTheModelStaysLoadedLongerPluggedIn() {
+        var prefs = CompletionPreferences()
+        prefs.pauseOnBattery = false
+        XCTAssertEqual(CompletionPower.plan(prefs: prefs, signals: EnergySignals()).keepModelSeconds, 30 * 60)
+        for signals in [EnergySignals(onBattery: true), EnergySignals(lowPowerMode: true), EnergySignals(hot: true)] {
+            XCTAssertEqual(CompletionPower.plan(prefs: prefs, signals: signals).keepModelSeconds, 5 * 60)
+        }
+    }
+
     func testAHotMacRunsFewerModelsWhateverThePower() {
         var prefs = CompletionPreferences()
         prefs.fewerRunsOnBattery = false

@@ -789,6 +789,15 @@ final class AutocompleteTests: XCTestCase {
         XCTAssertFalse(CompletionFieldKind.isWritable(Element(role: "AXTextField", label: "Address and search bar", textValue: true)))
         XCTAssertFalse(CompletionFieldKind.isWritable(Element(role: "AXTextField", identifier: "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD")))
         XCTAssertFalse(CompletionFieldKind.isWritable(Element(role: "AXTextField", label: "Adres- en zoekbalk")))
+        XCTAssertFalse(CompletionFieldKind.isWritable(Element(role: "AXTextField", identifier: "mainSearchField", textValue: true)))
+        XCTAssertFalse(CompletionFieldKind.isWritable(Element(role: "AXTextField", label: "Zoeken in mail", textValue: true)))
+        // A word that only holds a search word is no search box, and a chat input named after its conversation (T3 Code) is
+        // a text area, whatever the title says.
+        XCTAssertTrue(CompletionFieldKind.isWritable(Element(role: "AXTextField", label: "Bericht natuurlijk onderzoeken", textValue: true)))
+        XCTAssertTrue(CompletionFieldKind.isWritable(Element(role: "AXTextArea", label: "Message Sporadisch schermknipperen onderzoeken",
+                                                             editable: true, textValue: true)))
+        XCTAssertTrue(CompletionFieldKind.isWritable(Element(role: "AXTextArea", label: "Message Fix the search bar", editable: true,
+                                                             textValue: true)))
         XCTAssertFalse(CompletionFieldKind.isWritable(Element(role: "AXTextField", roleDescription: "token field")))
         XCTAssertFalse(CompletionFieldKind.isWritable(Element(role: "AXSecureTextField", settable: true, textValue: true)))
     }

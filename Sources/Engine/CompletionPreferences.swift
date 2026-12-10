@@ -341,14 +341,41 @@ enum CompletionFieldKind {
         identifiers.contains { $0.map(fileDialogIdentifiers.contains) ?? false }
     }
 
+    /// Whether a field's name marks a search box or an address bar: a word in it starts with one of `searchWords` ("zoekbalk",
+    /// "searchField", "WEB_BROWSER_ADDRESS"). Only at the start of a word: a chat input is often named after its conversation
+    /// (T3 Code: "Message <thread title>"), and "onderzoeken" or "natuurlijk" in that title is no search box.
+    static func namesSearch(_ name: String) -> Bool {
+        var words: [String] = []
+        var word = ""
+        var previous: Character?
+        for character in name {
+            guard character.isLetter || character.isNumber else {
+                if !word.isEmpty { words.append(word); word = "" }
+                previous = nil
+                continue
+            }
+            // camelCase: "mainSearchField" is "main", "Search", "Field".
+            if character.isUppercase, previous?.isLowercase == true, !word.isEmpty { words.append(word); word = "" }
+            word.append(character)
+            previous = character
+        }
+        if !word.isEmpty { words.append(word) }
+        return words.contains { word in
+            let lowered = word.lowercased()
+            return searchWords.contains { lowered.hasPrefix($0) }
+        }
+    }
+
     /// Whether the focused element is a place to write in: a text field or text area, a rich web editor, or a custom text view
-    /// whose text can be set. Never a control, a search box, an address bar or a page that is only read.
+    /// whose text can be set. Never a control, a search box, an address bar or a page that is only read. Search boxes and
+    /// address bars hold one line: a text area (a chat input, a mail) is never taken for one by its name.
     static func isWritable(_ element: Element) -> Bool {
         if let role = element.role, controlRoles.contains(role) { return false }
         if let subrole = element.subrole, controlSubroles.contains(subrole) { return false }
         if (element.roleDescription ?? "").lowercased().contains("token") { return false }
-        let names = [element.identifier, element.label].compactMap { $0?.lowercased() }
-        if names.contains(where: { name in searchWords.contains { name.contains($0) } }) { return false }
+        if element.role != "AXTextArea", [element.identifier, element.label].contains(where: { $0.map(namesSearch) ?? false }) {
+            return false
+        }
         if let role = element.role, textRoles.contains(role) { return true }
         // A web page is editable as a whole only in an editor (a mail being written); one that is only read is not.
         if element.editable { return true }

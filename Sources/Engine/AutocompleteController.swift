@@ -380,7 +380,16 @@ final class AutocompleteController: ObservableObject {
                 MainActor.assumeIsolated { self?.scheduleWarm(after: 1) }
             }
         }
-        MemoryPressure.shared.register("autocomplete") { [weak self] _ in MainActor.assumeIsolated { self?.unload() } }
+        // Only when memory is critical. A warning comes often on a busy Mac, and unloading then bought little: the weights are
+        // mapped from their file, so macOS takes those pages back by itself, while loading again meant up to twenty seconds
+        // without a suggestion: autocomplete seemed to stop at random.
+        MemoryPressure.shared.register("autocomplete") { [weak self] level in
+            guard level == .critical else { return }
+            MainActor.assumeIsolated {
+                Log.autocomplete.info("memory critically low: model unloaded")
+                self?.unload()
+            }
+        }
         if let app = frontApp { readQueue.async { AutocompleteField.wake(app) } }
         fieldObserver.watch(frontApp?.processIdentifier)
         // What is on the clipboard now was copied before autocomplete started: not recent.
@@ -393,8 +402,6 @@ final class AutocompleteController: ObservableObject {
         guard next != previous else { return }
         appliedPower = next
         if next.paused || (next.onDemand && !previous.onDemand) { dismiss() }
-        // Unplugged: the half hour plugged in becomes five minutes from now.
-        if next.keepModelSeconds != previous.keepModelSeconds, completer != nil { scheduleUnload() }
         publishTapState()
         if next.lighterModel != previous.lighterModel, lighterModel != nil { refresh() }
     }
@@ -498,6 +505,33 @@ final class AutocompleteController: ObservableObject {
         if forcedApp == app.processIdentifier { return !power.paused }
         let enabled = prefs.isEnabled(inApp: bundleID) || prefs.onlyAgentPrompts(inApp: bundleID)
         return enabled && !store.isPaused(app: bundleID) && !power.paused
+    }
+
+    /// Why autocomplete stayed silent at the last key, logged once each time it changes: without it, a pause on battery, an
+    /// app holding Secure Input or a model still loading all looked alike from the outside (Console, `nl.imdigital.tabwise`).
+    private var silence: String?
+
+    private func noteSilence(in app: NSRunningApplication?) {
+        let reason = silenceReason(in: app)
+        guard reason != silence else { return }
+        silence = reason
+        Log.autocomplete.info("no suggestions: \(reason, privacy: .public)")
+    }
+
+    private func silenceReason(in app: NSRunningApplication?) -> String {
+        guard let app else { return "no app in front" }
+        if IsSecureEventInputEnabled() {
+            let holder = (CGSessionCopyCurrentDictionary() as? [String: Any])?["kCGSSessionSecureInputPID"] as? Int
+            let name = holder.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.localizedName } ?? "another app"
+            return "Secure Input is on (\(name)): macOS hides typing from every other app"
+        }
+        if activeModel == nil { return "no model" }
+        let bundleID = app.bundleIdentifier
+        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { return "Tabwise's own window, no text view focused" }
+        if let bundleID, ScreenReader.excludedBundles.contains(bundleID) { return "an app Tabwise never reads" }
+        if power.paused { return "paused on battery" }
+        if store.isPaused(app: bundleID) { return store.isPaused(app: nil) ? "paused everywhere" : "paused in this app" }
+        return "off in this app"
     }
 
     /// Whether the `suggestNow` key can turn suggestions on in the focused field of `app`, where they are off: never in a
@@ -639,7 +673,12 @@ final class AutocompleteController: ObservableObject {
             return true
         }
 
-        guard isActive(in: app) else { dismiss(); return false }
+        guard isActive(in: app) else {
+            noteSilence(in: app)
+            dismiss()
+            return false
+        }
+        silence = nil
         // Asked for: a suggestion for the text as it is, with the lower bar of a request.
         if key.matches(prefs.suggestNow) {
             dismiss()
@@ -1163,12 +1202,14 @@ final class AutocompleteController: ObservableObject {
     }
 
     private func warmFocusedField() {
-        // On battery the context is read in with the first key: a click alone is often just a click.
-        guard power.warms, let model = activeModel, let app = frontApp, isActive(in: app) else { return }
+        guard let model = activeModel, let app = frontApp, isActive(in: app) else { return }
         // Not loaded (left memory after a while without suggestions): a field to write in loads it now, so the first key does
-        // not wait seconds for it. Not at launch, where `refresh` loads it after `launchDelay`.
+        // not wait seconds for it, on battery too (loading runs no model). Not at launch, where `refresh` loads it after
+        // `launchDelay`.
         let loads = completer == nil && Date().timeIntervalSince(Self.launched) >= Double(Self.launchDelay)
-        guard completer != nil || loads else { return }
+        // On battery the context is read in with the first key: a click alone is often just a click.
+        let warms = power.warms
+        guard (completer != nil && warms) || loads else { return }
         // Every click warms: a few clicks in a row in the same app read the field (and run the model) once.
         let now = Date()
         if let last = lastWarm, last.pid == app.processIdentifier, now.timeIntervalSince(last.date) < Self.warmGap { return }
@@ -1176,7 +1217,7 @@ final class AutocompleteController: ObservableObject {
         read(in: app) { [weak self] snapshot in
             guard let self, let snapshot, !snapshot.hasSelection, self.prefs.isEnabled(onSite: snapshot.site), !self.skipsCode(snapshot, in: app) else { return }
             if let completer = self.completer {
-                completer.warm(prompt: self.prompt(for: snapshot, in: app))
+                if warms { completer.warm(prompt: self.prompt(for: snapshot, in: app)) }
                 return
             }
             guard loads, self.activeModel?.identity == model.identity else { return }
@@ -1185,7 +1226,7 @@ final class AutocompleteController: ObservableObject {
                 Log.autocomplete.info("model loaded on focus, before the first key")
                 self.scheduleUnload()
                 // Still in that app: read the field's context in as well.
-                guard self.frontApp?.processIdentifier == app.processIdentifier else { return }
+                guard warms, self.frontApp?.processIdentifier == app.processIdentifier else { return }
                 self.read(in: app) { [weak self] snapshot in
                     guard let self, let snapshot, !snapshot.hasSelection else { return }
                     completer.warm(prompt: self.prompt(for: snapshot, in: app))
@@ -2074,11 +2115,10 @@ final class AutocompleteController: ObservableObject {
         CompletionAdapterTraining.shared.start(model: target.file, size: Self.fileSize(target.file), base: target.base, examples: examples)
     }
 
-    /// The model leaves memory after `CompletionPower.keepModelSeconds` without a suggestion: half an hour plugged in, five
-    /// minutes on battery.
+    /// The model leaves memory after `CompletionPower.keepModelSeconds` without a suggestion.
     private func scheduleUnload() {
         idleTask?.cancel()
-        let seconds = UInt64(power.keepModelSeconds)
+        let seconds = UInt64(CompletionPower.keepModelSeconds)
         idleTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             guard !Task.isCancelled else { return }

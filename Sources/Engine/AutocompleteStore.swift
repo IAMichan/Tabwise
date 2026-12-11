@@ -64,6 +64,14 @@ final class AutocompleteStore: ObservableObject {
             prefs.pauseOnBattery = true
             defaults.set(true, forKey: "autocompleteBatteryPauseMigrated")
         }
+        // Pausing on battery made autocomplete seem to stop at random whenever the charger was out. Now it keeps working on
+        // battery, sparingly: the model only runs once you pause typing, writes nothing ahead, and suggestions are shorter.
+        if !defaults.bool(forKey: "autocompleteBatterySparingMigrated") {
+            prefs.pauseOnBattery = false
+            prefs.fewerRunsOnBattery = true
+            prefs.shorterOnBattery = true
+            defaults.set(true, forKey: "autocompleteBatterySparingMigrated")
+        }
         // 120 ms was the first default; 70 shows a suggestion sooner, and a stale one is stopped by the next key anyway.
         if !defaults.bool(forKey: "autocompleteDelayMigrated") {
             if prefs.delayMilliseconds == 120 { prefs.delayMilliseconds = 70 }

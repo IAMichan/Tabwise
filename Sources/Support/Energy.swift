@@ -58,7 +58,7 @@ final class EnergyMonitor: ObservableObject {
         if let source = IOPSNotificationCreateRunLoopSource({ _ in
             Task { @MainActor in EnergyMonitor.shared.refresh() }
         }, nil)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             powerSource = source
         }
         refresh()

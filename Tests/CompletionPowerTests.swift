@@ -11,14 +11,16 @@ final class CompletionPowerTests: XCTestCase {
         XCTAssertNil(power.maxWords)
     }
 
-    func testOnBatteryItPausesByDefault() {
-        XCTAssertTrue(CompletionPower.plan(prefs: CompletionPreferences(), signals: EnergySignals(onBattery: true)).paused)
+    func testSuggestionsGoOnSparinglyOnBatteryByDefault() {
+        let power = CompletionPower.plan(prefs: CompletionPreferences(), signals: EnergySignals(onBattery: true))
+        XCTAssertFalse(power.paused, "on battery Tabwise keeps suggesting")
+        XCTAssertFalse(power.speculates || power.writesAhead || power.branches || power.warms)
+        XCTAssertEqual(power.maxWords, CompletionPower.shortWords)
+        XCTAssertEqual(power.minimumDelay, CompletionPower.typingPause)
     }
 
     func testOnBatteryTheModelOnlyRunsForWhatShows() {
-        var prefs = CompletionPreferences()
-        prefs.pauseOnBattery = false
-        let power = CompletionPower.plan(prefs: prefs, signals: EnergySignals(onBattery: true))
+        let power = CompletionPower.plan(prefs: CompletionPreferences(), signals: EnergySignals(onBattery: true))
         XCTAssertTrue(power.onBattery)
         XCTAssertFalse(power.speculates || power.writesAhead || power.branches || power.warms)
         XCTAssertEqual(power.minimumDelay, CompletionPower.typingPause)
@@ -51,15 +53,6 @@ final class CompletionPowerTests: XCTestCase {
         XCTAssertTrue(power.onDemand && power.lighterModel && power.paused)
         XCTAssertFalse(power.warms, "no context read ahead of a request that may never come")
         XCTAssertEqual(CompletionPower.plan(prefs: prefs, signals: EnergySignals()), .full, "plugged in, none of it applies")
-    }
-
-    func testTheModelStaysLoadedLongerPluggedIn() {
-        var prefs = CompletionPreferences()
-        prefs.pauseOnBattery = false
-        XCTAssertEqual(CompletionPower.plan(prefs: prefs, signals: EnergySignals()).keepModelSeconds, 30 * 60)
-        for signals in [EnergySignals(onBattery: true), EnergySignals(lowPowerMode: true), EnergySignals(hot: true)] {
-            XCTAssertEqual(CompletionPower.plan(prefs: prefs, signals: signals).keepModelSeconds, 5 * 60)
-        }
     }
 
     func testAHotMacRunsFewerModelsWhateverThePower() {

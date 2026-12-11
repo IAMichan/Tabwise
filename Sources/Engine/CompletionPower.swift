@@ -27,15 +27,11 @@ struct CompletionPower: Equatable {
     var maxWords: Int?
     /// Run a lighter model than the usual one when this Mac has one (see `CompletionModelLocator.lighter`).
     var lighterModel = false
-    /// The model leaves memory after this many seconds without a suggestion (see `AutocompleteController.scheduleUnload`).
-    /// Loading a model of several GB again takes seconds, up to twenty when macOS has dropped its file from the cache, and no
-    /// suggestion comes until it is done: plugged in it stays for half an hour, on battery for five minutes. macOS running
-    /// low on memory unloads it sooner either way (`MemoryPressure`).
-    var keepModelSeconds = keepModelPluggedIn
-
-    /// How long the model stays loaded without a suggestion, plugged in and on battery (or in Low Power Mode, or hot).
-    static let keepModelPluggedIn = 30 * 60
-    static let keepModelOnBattery = 5 * 60
+    /// The model leaves memory after this many seconds without a suggestion (see `AutocompleteController.scheduleUnload`),
+    /// on battery too. The weights are mapped from their file, so a loaded model that does nothing costs no power, and macOS
+    /// takes those pages back by itself when it needs the memory; loading it again does cost: several GB read in and up to
+    /// twenty seconds without a suggestion. macOS running critically low on memory unloads it sooner (`MemoryPressure`).
+    static let keepModelSeconds = 30 * 60
 
     /// While typing on, a pause this long is when a suggestion is worth writing: shorter pauses fall between two keys.
     static let typingPause = 250
@@ -59,7 +55,6 @@ struct CompletionPower: Equatable {
         }
         // A hot Mac gets a break whatever the source of its power: work that is not shown would only keep it hot.
         if signals.hot { fewerRuns = true }
-        if power.onBattery || signals.hot { power.keepModelSeconds = keepModelOnBattery }
         if fewerRuns {
             power.speculates = false
             power.writesAhead = false

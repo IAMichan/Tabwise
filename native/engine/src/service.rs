@@ -59,6 +59,9 @@ struct Inner {
     generation: AtomicU64,
     loading: Mutex<Loading>,
     text_window: Mutex<prompt::TextWindow>,
+    /// Another llama.cpp release could not be downloaded: not tried again until Tabwise starts again, so waking up without
+    /// a network does not wait for it every time.
+    update_failed: AtomicBool,
 }
 
 /// After a load that failed (no network yet, no room on the graphics card) typing tries again, at most this often.
@@ -118,6 +121,7 @@ impl Engine {
                 generation: AtomicU64::new(0),
                 loading: Mutex::new(Loading::default()),
                 text_window: Mutex::new(prompt::TextWindow::default()),
+                update_failed: AtomicBool::new(false),
             }),
         }
     }
@@ -289,11 +293,20 @@ impl Engine {
                 return Ok(found);
             }
         }
-        if let Some(found) = download::find_server_in(&paths::llama_dir()) {
-            return Ok(found);
+        let dir = paths::llama_dir();
+        let update = !self.inner.update_failed.load(Ordering::Acquire);
+        let (server, failed) = download::ready(&dir, update, || {
+            log!("llama.cpp {} downloaden", download::LLAMA_BUILD);
+            download::llama(&dir, &self.progress("llama.cpp"))
+        })?;
+        if self.loading().again {
+            // The download was stopped for the new settings: the next load goes on with it.
+            return Err("settings changed".into());
         }
-        log!("llama.cpp {} downloaden", download::LLAMA_BUILD);
-        download::llama(&paths::llama_dir(), &self.progress("llama.cpp"))
+        if failed {
+            self.inner.update_failed.store(true, Ordering::Release);
+        }
+        Ok(server)
     }
 
     fn load(&self) -> Result<(), String> {

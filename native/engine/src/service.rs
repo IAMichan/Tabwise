@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::client::Client;
+use crate::client::{Client, TOO_LONG};
 use crate::config::{Config, LiveConfig};
 use crate::models::{Gpu, ModelChoice};
 use crate::server::{list_devices, pick_device, Server};
@@ -57,7 +57,38 @@ struct Inner {
     last_used: Mutex<Instant>,
     unloaded_idle: AtomicBool,
     generation: AtomicU64,
-    loading: AtomicBool,
+    loading: Mutex<Loading>,
+    text_window: Mutex<prompt::TextWindow>,
+}
+
+/// After a load that failed (no network yet, no room on the graphics card) typing tries again, at most this often.
+const RETRY_LOAD: Duration = Duration::from_secs(60);
+
+/// The background load: one at a time.
+#[derive(Default)]
+struct Loading {
+    running: bool,
+    /// The model or GPU changed while loading: what is being loaded is no longer wanted.
+    again: bool,
+    failed_at: Option<Instant>,
+}
+
+impl Loading {
+    fn retry_due(&self, now: Instant) -> bool {
+        !self.running && self.failed_at.is_some_and(|at| now.duration_since(at) >= RETRY_LOAD)
+    }
+}
+
+/// Right-size the KV cache from the settings (1024 tokens at the default 1500 characters vs 2048 hardcoded), cutting
+/// VRAM/RAM in half. The notes go along with every prompt, so they need room too.
+fn context_tokens(config: &Config) -> u32 {
+    let chars = config.context_chars + config.about_me.chars().count() + config.instructions.chars().count();
+    ((chars / 2 + 256).clamp(1024, 4096) as u32 + 255) & !255
+}
+
+/// Whether llama-server has to start again for these settings.
+fn needs_restart(old: &Config, new: &Config) -> bool {
+    old.model != new.model || old.gpu != new.gpu || context_tokens(old) != context_tokens(new)
 }
 
 #[derive(Clone)]
@@ -85,7 +116,8 @@ impl Engine {
                 last_used: Mutex::new(Instant::now()),
                 unloaded_idle: AtomicBool::new(false),
                 generation: AtomicU64::new(0),
-                loading: AtomicBool::new(false),
+                loading: Mutex::new(Loading::default()),
+                text_window: Mutex::new(prompt::TextWindow::default()),
             }),
         }
     }
@@ -122,7 +154,7 @@ impl Engine {
             change(&mut live.current);
             live.save();
             *snapshot = Arc::new(live.current.clone());
-            prev.model != live.current.model || prev.gpu != live.current.gpu || prev.context_chars != live.current.context_chars
+            needs_restart(&prev, &live.current)
         };
         if restart {
             self.restart();
@@ -140,9 +172,7 @@ impl Engine {
             } else {
                 let prev = snapshot.clone();
                 *snapshot = Arc::new(live.current.clone());
-                let restart =
-                    prev.model != live.current.model || prev.gpu != live.current.gpu || prev.context_chars != live.current.context_chars;
-                (true, restart)
+                (true, needs_restart(&prev, &live.current))
             }
         };
         if restart {
@@ -157,7 +187,7 @@ impl Engine {
     /// Stops `llama-server` after `idle_unload_minutes` without requests, freeing all RAM/VRAM until typing resumes.
     pub fn unload_if_idle(&self) {
         let minutes = self.config().idle_unload_minutes;
-        if minutes == 0 || self.inner.loading.load(Ordering::Acquire) {
+        if minutes == 0 || self.loading().running {
             return;
         }
         let elapsed = self.inner.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
@@ -182,42 +212,69 @@ impl Engine {
         }
     }
 
+    fn loading(&self) -> std::sync::MutexGuard<'_, Loading> {
+        self.inner.loading.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Gets llama.cpp and the model ready in the background.
     pub fn start(&self) {
-        if self.inner.loading.swap(true, Ordering::SeqCst) {
-            return;
+        self.load_in_background(false);
+    }
+
+    /// `again`: when a load is running already, do another one after it (the settings changed).
+    fn load_in_background(&self, again: bool) {
+        {
+            let mut loading = self.loading();
+            if loading.running {
+                loading.again |= again;
+                return;
+            }
+            *loading = Loading { running: true, ..Default::default() };
         }
         self.inner.unloaded_idle.store(false, Ordering::Release);
         *self.inner.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let engine = self.clone();
-        std::thread::Builder::new()
-            .name("tabwise-load".into())
-            .spawn(move || {
-                let result = engine.load();
-                if let Err(e) = &result {
-                    log!("load failed: {e}");
-                    engine.set_status(Status::Error(e.clone()));
-                }
-                engine.inner.loading.store(false, Ordering::SeqCst);
-            })
-            .ok();
+        let thread = std::thread::Builder::new().name("tabwise-load".into()).spawn(move || loop {
+            let result = engine.load();
+            let mut loading = engine.loading();
+            if std::mem::take(&mut loading.again) {
+                log!("settings changed while loading, loading again");
+                continue;
+            }
+            if let Err(e) = result {
+                log!("load failed: {e}");
+                loading.failed_at = Some(Instant::now());
+                engine.set_status(Status::Error(e));
+            }
+            loading.running = false;
+            return;
+        });
+        if thread.is_err() {
+            *self.loading() = Loading { failed_at: Some(Instant::now()), ..Default::default() };
+        }
+    }
+
+    fn stop_server(&self) {
+        *self.inner.client.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.inner.server.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub fn restart(&self) {
-        *self.inner.client.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.inner.server.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.start();
+        self.stop_server();
+        self.load_in_background(true);
     }
 
     pub fn ready(&self) -> bool {
         self.inner.client.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
-    fn progress(&self, what: &str) -> impl Fn(u64, u64) + '_ {
+    /// Shows how far a download is, and stops it when another model was chosen meanwhile.
+    fn progress(&self, what: &str) -> impl Fn(u64, u64) -> bool + '_ {
         let what = what.to_string();
         move |done, total| {
             let percent = (done * 100).checked_div(total).unwrap_or(0) as u32;
             self.set_status(Status::Downloading { what: what.clone(), percent });
+            !self.loading().again
         }
     }
 
@@ -240,6 +297,8 @@ impl Engine {
     }
 
     fn load(&self) -> Result<(), String> {
+        // Never two models in memory at once.
+        self.stop_server();
         self.set_status(Status::Starting);
         let config = self.config();
         let binary = self.llama_server_binary()?;
@@ -278,10 +337,11 @@ impl Engine {
             }
         };
         self.set_status(Status::Starting);
-        // Right-size KV cache context from `context_chars` (1024 at default 1500 chars vs 2048 hardcoded), cutting VRAM/RAM in half.
-        let context = (((config.context_chars / 2) + 256).clamp(1024, 4096) as u32 + 255) & !255;
-        let mut server = Server::start(&binary, &model, device.as_ref(), context)?;
+        let mut server = Server::start(&binary, &model, device.as_ref(), context_tokens(&config))?;
         server.wait_ready(Duration::from_secs(180))?;
+        if self.loading().again {
+            return Err("settings changed".into());
+        }
         let client = Arc::new(Client::new(&server.base_url, &server.api_key));
         *self.inner.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
         *self.inner.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(client);
@@ -324,13 +384,15 @@ impl Engine {
                 if self.inner.unloaded_idle.swap(false, Ordering::AcqRel) {
                     log!("waking llama-server from idle sleep");
                     self.start();
+                } else if self.loading().retry_due(Instant::now()) {
+                    log!("trying again to load the model");
+                    self.start();
                 }
                 return None;
             }
         };
         let config = self.config();
         let (head, prefix) = prompt::heal_split(&field.before);
-        let prompt = prompt::build(&config, head, &field.app, &field.title);
         // TABWISE_EAGERNESS overrides the config for one run (tuning with tabwise eval).
         static ENV_EAGERNESS: OnceLock<Option<f64>> = OnceLock::new();
         let eagerness = (*ENV_EAGERNESS.get_or_init(|| std::env::var("TABWISE_EAGERNESS").ok().and_then(|v| v.parse().ok())))
@@ -351,7 +413,20 @@ impl Engine {
                 }
             }
         };
-        match client.complete(&prompt, prefix, options, &cancelled, &mut partial) {
+        let mut max_chars = config.context_chars;
+        let answer = loop {
+            let prompt = {
+                let mut window = self.inner.text_window.lock().unwrap_or_else(|e| e.into_inner());
+                prompt::build(&config, window.cut(head, max_chars), &field.app, &field.title)
+            };
+            match client.complete(&prompt, prefix, options, &cancelled, &mut partial) {
+                // Chinese, emoji or rows of digits take more tokens than the context was sized for: go on with less
+                // text. The next key starts from the same place, so this happens once in a while, not on every key.
+                Err(e) if e == TOO_LONG && max_chars > 200 && !cancelled() => max_chars /= 2,
+                answer => break answer,
+            }
+        };
+        match answer {
             Ok(Some(result)) => {
                 let suggestion = CompletionSuggestion::make(
                     &result.text,
@@ -380,5 +455,33 @@ impl Engine {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_load_is_tried_again_after_a_while() {
+        let now = Instant::now();
+        let mut loading = Loading::default();
+        assert!(!loading.retry_due(now + RETRY_LOAD));
+        loading.failed_at = Some(now);
+        assert!(!loading.retry_due(now + RETRY_LOAD / 2));
+        assert!(loading.retry_due(now + RETRY_LOAD));
+        loading.running = true;
+        assert!(!loading.retry_due(now + RETRY_LOAD));
+    }
+
+    #[test]
+    fn context_has_room_for_the_notes() {
+        let config = Config::default();
+        assert_eq!(context_tokens(&config), 1024);
+        let short = Config { about_me: "Ik ben Arjan.".into(), ..Config::default() };
+        assert!(!needs_restart(&config, &short));
+        let long = Config { instructions: "x".repeat(2000), ..Config::default() };
+        assert_eq!(context_tokens(&long), 2048);
+        assert!(needs_restart(&config, &long));
     }
 }

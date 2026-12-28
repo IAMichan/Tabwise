@@ -124,10 +124,12 @@ const ANCHOR: usize = 160;
 const STEP: usize = 48;
 
 /// The part of the current line right before the cursor (at most `ANCHOR` characters): text on the lines above may
-/// belong to the page around the input, which changes on its own.
+/// belong to the page around the input, which changes on its own. On an empty line it is the line break itself: an
+/// empty anchor would fit any text, and the suggestion would stay on screen whatever is typed.
 fn anchor(before: &str) -> &str {
     let recent = tail(before, ANCHOR);
     match recent.rfind('\n') {
+        Some(i) if i + 1 == recent.len() => &recent[i..],
         Some(i) => &recent[i + 1..],
         None => recent,
     }
@@ -155,6 +157,15 @@ fn fit(shown: &mut Shown, before: &str) -> Fit {
         }
     }
     Fit::No
+}
+
+/// An answer that comes in while the field still has to be read again, moved on to the text known by now (`last`: with
+/// the words just accepted). Without this, an app that lags behind made an accepted word show, and type, twice.
+fn carried(mut answer: Shown, last: Option<&str>) -> Option<Shown> {
+    match last {
+        Some(text) => matches!(fit(&mut answer, text), Fit::Same | Fit::TypedAlong).then_some(answer),
+        None => Some(answer),
+    }
 }
 
 struct Controller {
@@ -250,7 +261,9 @@ impl Controller {
                     let mut shown = Shown { suggestion: CompletionSuggestion::new(text), before, read };
                     if self.due.is_some() {
                         // Another key is being read: `on_read` checks whether this answer still fits.
-                        self.shown = Some(shown);
+                        if let Some(shown) = carried(shown, self.last_before.as_deref()) {
+                            self.shown = Some(shown);
+                        }
                         continue;
                     }
                     let at = match waiting {
@@ -275,7 +288,13 @@ impl Controller {
                         self.clear();
                     }
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Another window came to the front without a key or click: the ghost does not belong there.
+                    if self.due.is_none() && self.shown.as_ref().is_some_and(|s| s.read.window != field::foreground()) {
+                        self.last_before = None;
+                        self.clear();
+                    }
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             }
             if self.due.is_some_and(|d| Instant::now() >= d) {
@@ -352,6 +371,12 @@ impl Controller {
     /// Shows a (partial or final) suggestion. When part of the one on screen was taken or typed meanwhile, the new
     /// one is fitted to where the cursor is now; one that no longer fits leaves the screen as it is.
     fn offer(&mut self, mut next: Shown) {
+        // Clicks are only heard while a suggestion is on screen, so the user may be in another window by now.
+        if next.read.window != field::foreground() {
+            self.last_before = None;
+            self.clear();
+            return;
+        }
         if let Some(current) = self.shown.as_ref() {
             let current_read = current.read.clone();
             if current.before != next.before {
@@ -402,20 +427,27 @@ impl Controller {
         };
         // Check the field first (lightweight before-only read: skips bounds/after/caret/font IPCs on the Tab latency path).
         let config = self.engine.config();
-        if let Ok(read) = field::read_before_only(&config) {
-            match fit(&mut shown, &read.field.before) {
-                Fit::Same | Fit::TypedAlong | Fit::Behind => {}
-                Fit::No if read.field.app == shown.read.field.app && same_but_spaces(&read.field.before, &shown.before) => {}
-                Fit::No => {
-                    log!(
-                        "accept: the field changed ({} → {} chars, differs at {}), the key goes to the app",
-                        shown.before.chars().count(),
-                        read.field.before.chars().count(),
-                        difference(&shown.before, &read.field.before)
-                    );
-                    self.pass_key_on(all);
-                    return;
-                }
+        let read = match field::read_before_only(&config) {
+            Ok(read) => read,
+            // A password field, another app or nothing to type in has the focus now.
+            Err(skip) => {
+                log!("accept: the field cannot be read ({skip:?}), the key goes to the app");
+                self.pass_key_on(all);
+                return;
+            }
+        };
+        match fit(&mut shown, &read.field.before) {
+            Fit::Same | Fit::TypedAlong | Fit::Behind => {}
+            Fit::No if read.field.app == shown.read.field.app && same_but_spaces(&read.field.before, &shown.before) => {}
+            Fit::No => {
+                log!(
+                    "accept: the field changed ({} → {} chars, differs at {}), the key goes to the app",
+                    shown.before.chars().count(),
+                    read.field.before.chars().count(),
+                    difference(&shown.before, &read.field.before)
+                );
+                self.pass_key_on(all);
+                return;
             }
         }
         // A word first, the punctuation stuck to it with the next press: a wrong period is not typed with the word.
@@ -485,5 +517,29 @@ mod tests {
         assert!(!same_but_spaces("het goed", "het goedx"));
         assert_eq!(difference("het goed ", "het goed"), "8: space vs end");
         assert_eq!(field::normalize("goed\u{a0}\u{200b}\r\nx"), "goed \nx");
+    }
+
+    #[test]
+    fn fits_on_an_empty_line() {
+        let mut s = shown("Ha Piet,\n\n", "Bedankt voor");
+        assert!(matches!(fit(&mut s, "Ha Piet,\n\n"), Fit::Same));
+        assert!(matches!(fit(&mut s, "Ha Piet,\n\nI"), Fit::No));
+        // Something is selected: nothing before the cursor is read.
+        assert!(matches!(fit(&mut s, ""), Fit::No));
+        assert!(matches!(fit(&mut s, "Ha Piet,\n\nBe"), Fit::TypedAlong));
+        assert_eq!(s.suggestion.remaining(), "dankt voor");
+        assert!(matches!(fit(&mut s, "Ha Piet,\n\n"), Fit::Behind));
+    }
+
+    #[test]
+    fn a_late_answer_does_not_repeat_accepted_words() {
+        // " kom" was accepted from the partial answer; then the whole answer comes in.
+        let mut s = carried(shown("Hallo Piet, ik", " kom morgen langs"), Some("Hallo Piet, ik kom")).unwrap();
+        assert_eq!(s.suggestion.remaining(), " morgen langs");
+        // The app still shows the text from before the accept.
+        assert!(matches!(fit(&mut s, "Hallo Piet, ik"), Fit::Behind));
+        // All of it was accepted already, or something else was typed.
+        assert!(carried(shown("Hallo Piet, ik", " kom"), Some("Hallo Piet, ik kom")).is_none());
+        assert!(carried(shown("Hallo Piet, ik", " kom"), Some("Hallo Piet, ik ben")).is_none());
     }
 }

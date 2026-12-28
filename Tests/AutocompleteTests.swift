@@ -1006,6 +1006,20 @@ final class AutocompleteTests: XCTestCase {
         XCTAssertNil(CompletionTyping.predicted(before: "Hoi", characters: "", delete: false, commandLike: false))
     }
 
+    func testAnAppBehindTheKeysTypedStillShowsAnEarlierText() {
+        // "Hoi" typed on with " d" before the app was read again: it may still show "Hoi" or "Hoi ".
+        var earlier = CompletionTyping.earlier([], then: "Hoi", now: "Hoi ")
+        earlier = CompletionTyping.earlier(earlier, then: "Hoi ", now: "Hoi d")
+        XCTAssertEqual(earlier, ["Hoi", "Hoi "])
+        // The letter deleted again: "Hoi " is the text there is now, not one from before.
+        XCTAssertEqual(CompletionTyping.earlier(earlier, then: "Hoi d", now: "Hoi "), ["Hoi", "Hoi d"])
+        // Never more than an app can be behind.
+        var many: [String] = []
+        for count in 0..<40 { many = CompletionTyping.earlier(many, then: String(repeating: "a", count: count), now: "b") }
+        XCTAssertEqual(many.count, CompletionTyping.earlierLimit)
+        XCTAssertEqual(many.last?.count, 39)
+    }
+
     func testMemoShowsTheRestOfARecentSuggestion() {
         var memo = CompletionMemo()
         memo.remember(CompletionResult(text: " see you tomorrow", truncated: true), before: "Thanks, I will", field: "mail")

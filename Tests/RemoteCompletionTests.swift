@@ -99,6 +99,49 @@ final class RemoteCompletionTests: XCTestCase {
         let alternatives = await engine.alternatives(prompt: CompletionPrompt(context: "", text: "x"), excluding: "x", followedBy: "", count: 3)
         XCTAssertEqual(alternatives, [])
     }
+
+    func testCancelAndANewerKeyStopTheRequestUnderWay() async {
+        let transport = HangingTransport()
+        let engine = RemoteCompleter(provider: .ollama, model: "llama3.2", transport: transport)
+        let options = CompletionOptions(maxWords: 5, eagerness: 0.5)
+        func ask(_ text: String) -> Task<CompletionResult?, Never> {
+            Task { await engine.complete(prompt: CompletionPrompt(context: "", text: text), options: options, partial: nil) }
+        }
+        func wait(until done: () -> Bool) async {
+            for _ in 0..<200 where !done() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        let first = ask("Hoi")
+        await wait { transport.counts.sent == 1 }
+        let second = ask("Hoi A")
+        let dropped = await first.value
+        XCTAssertNil(dropped)
+        XCTAssertEqual(transport.counts.stopped, 1, "a newer key stops the request before it")
+        await wait { transport.counts.sent == 2 }
+        XCTAssertEqual(transport.counts.sent, 2)
+        engine.cancel()
+        let cancelled = await second.value
+        XCTAssertNil(cancelled)
+        XCTAssertEqual(transport.counts.stopped, 2)
+    }
+}
+
+/// A server that never answers: a request ends only when it is cancelled.
+private final class HangingTransport: TextGeneratorTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sent = 0, stopped = 0
+
+    var counts: (sent: Int, stopped: Int) { lock.withLock { (sent, stopped) } }
+
+    func send(_ request: URLRequest) async throws -> (Data, Int) {
+        lock.withLock { sent += 1 }
+        do {
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+        } catch {
+            lock.withLock { stopped += 1 }
+            throw error
+        }
+        return (Data(), 200)
+    }
 }
 
 private final class FakeTransport: TextGeneratorTransport, @unchecked Sendable {

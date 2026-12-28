@@ -99,11 +99,13 @@ final class AutocompleteController: ObservableObject {
     /// How the text goes on once the suggestion on screen is taken, written while it is on screen: taking the last word then
     /// shows the next suggestion at once, without waiting for the model.
     private var upcoming: Upcoming?
-    /// The focused field as last read, to tell its text after the next key before reading it again (see `speculate`).
-    private var lastRead: (pid: pid_t, snapshot: AutocompleteFieldSnapshot)?
-    /// The text before the cursor before and after the key the next read is for, when the key said what it would be: a read
-    /// that still shows `old` came before the app took in the key and is read again.
-    private var expected: (old: String, new: String)?
+    /// The focused field as last read, with the keys typed since taken along in its text (see `predict`), to tell the text
+    /// after the next key before reading it again (see `speculate`). `earlier`: the texts before each of those keys, which a
+    /// read still shows while the app is behind; empty once a read confirmed the text.
+    private var lastRead: (pid: pid_t, snapshot: AutocompleteFieldSnapshot, earlier: [String])?
+    /// The text before the cursor after the key the next read is for, when the key said what it would be: a read that still
+    /// shows one of `earlier` came before the app took in the last keys and is read again.
+    private var expected: (earlier: [String], new: String)?
     /// Where the app last said the cursor was, in which field, behind which text: for a read where it says nothing (see
     /// `placed`).
     private var lastCaret: (field: String, frame: CGRect?, before: String, caret: CGRect, fontName: String?, fontSize: CGFloat?,
@@ -199,6 +201,8 @@ final class AutocompleteController: ObservableObject {
     private var wakeObservers: [NSObjectProtocol] = []
     private var trustTask: Task<Void, Never>?
     private var idleTask: Task<Void, Never>?
+    /// When the model was last used, in uptime nanoseconds (see `scheduleUnload`).
+    private var lastUse: UInt64 = 0
 
     private var completer: (any CompletionEngine)?
     /// The LoRA adapter the loaded GGUF model runs with (see `CompletionPreferences.loraAdapterPath`).
@@ -219,6 +223,8 @@ final class AutocompleteController: ObservableObject {
     /// A window read from the picture is looked at again this long after the last time, for messages that came in. It costs
     /// one recognition, and the model reads nothing new when the text is the same.
     private static let pictureSeconds: TimeInterval = 30
+    /// The same on battery or a hot Mac: recognizing a whole window is among the most work Tabwise does while you type.
+    private static let pictureSecondsSparing: TimeInterval = 120
     /// How long after a click or a new focus the window is read: a chat app has drawn the conversation by then.
     private static let clickReadDelay: TimeInterval = 0.4
     /// The clipboard goes into the prompt only this long after it was copied.
@@ -717,6 +723,7 @@ final class AutocompleteController: ObservableObject {
                 // Typing exactly what was suggested keeps the suggestion.
                 if !commandLike, completion.suggestion.consume(typed: key.characters) {
                     completion.anchor += key.characters
+                    predict(after: key, in: app)
                     if completion.suggestion.isEmpty {
                         // Typed to its end: the next suggestion follows as if it was taken.
                         self.proposal = nil
@@ -909,6 +916,24 @@ final class AutocompleteController: ObservableObject {
 
     // MARK: Proposals
 
+    /// Takes `key` along in `lastRead`, so the key after it is predicted from the text with both, also when the app has not
+    /// been read in between: typing fast, the next key often comes before the read of the one before it is done. Returns the
+    /// new text with the ones it came from; nil, and `lastRead` forgotten, when the key does not say what the text becomes.
+    @discardableResult
+    private func predict(after key: Key, in app: NSRunningApplication?) -> (earlier: [String], new: String)? {
+        guard let app, let last = lastRead, last.pid == app.processIdentifier, !last.snapshot.hasSelection,
+              let next = CompletionTyping.predicted(before: last.snapshot.before, characters: key.characters,
+                                                    delete: key.code == kVK_Delete && key.modifiers == 0,
+                                                    commandLike: !key.flags.intersection([.maskCommand, .maskControl]).isEmpty) else {
+            lastRead = nil
+            return nil
+        }
+        let earlier = CompletionTyping.earlier(last.earlier, then: last.snapshot.before, now: next)
+        lastRead?.snapshot.before = next
+        lastRead?.earlier = earlier
+        return (earlier, next)
+    }
+
     /// - Parameters:
     ///   - key: the key just typed, when the text changed through it. When it says what the text becomes (a character, or
     ///     Delete), the model starts on that text right away, while the field is read (see `speculate`).
@@ -918,17 +943,14 @@ final class AutocompleteController: ObservableObject {
         refreshWork?.cancel()
         warmWork?.cancel()
         expected = nil
-        if let key, let app, let last = lastRead, last.pid == app.processIdentifier, !last.snapshot.hasSelection,
-           let next = CompletionTyping.predicted(before: last.snapshot.before, characters: key.characters,
-                                                 delete: key.code == kVK_Delete && key.modifiers == 0,
-                                                 commandLike: !key.flags.intersection([.maskCommand, .maskControl]).isEmpty) {
-            expected = (last.snapshot.before, next)
+        if let key {
+            expected = predict(after: key, in: app)
         } else {
-            // Tabwise typed something, or the key did something else: the field's text is unknown until it is read again.
+            // Tabwise typed something: the field's text is unknown until it is read again.
             lastRead = nil
         }
         // A key that goes along with what the model is writing leaves that work running.
-        let following = follows(expected)
+        let following = follows(expected?.new)
         if !following {
             completer?.cancel()
             upcoming = nil
@@ -946,14 +968,23 @@ final class AutocompleteController: ObservableObject {
 
     /// Whether the model's request under way can go on with the text the key made: it continues an earlier point of that text
     /// and tells the engine what was typed since (see `CompletionFollowing`).
-    private func follows(_ expected: (old: String, new: String)?) -> Bool {
-        guard power.speculates, let expected, let flight = upcoming, !flight.done, flight.app == frontApp?.bundleIdentifier,
-              expected.new.count > flight.before.count, expected.new.hasPrefix(flight.before), let completer else { return false }
-        return completer.following.follow(String(expected.new.dropFirst(flight.before.count)))
+    ///
+    /// Never for a model outside this Mac: it writes nothing until the whole answer is there, and its pause has to start over
+    /// with every key, or a request for text already typed past goes out in the middle of a word.
+    private func follows(_ text: String?) -> Bool {
+        guard power.speculates, let text, let flight = upcoming, !flight.done, flight.app == frontApp?.bundleIdentifier,
+              let completer, !completer.isRemote, text.count > flight.before.count, text.hasPrefix(flight.before) else { return false }
+        return completer.following.follow(String(text.dropFirst(flight.before.count)))
     }
 
     /// Reads the field on the reading queue; `done` runs on the main queue unless the user did something else meanwhile.
-    private func read(in app: NSRunningApplication, done: @escaping (AutocompleteFieldSnapshot?) -> Void) {
+    /// - Parameters:
+    ///   - again: the caller reads again while the app is behind the keys typed: such a read then stops at the text, without
+    ///     asking for the cursor, the font and the site (`AutocompleteFieldSnapshot.behind`).
+    ///   - settles: what this read shows is the text, also when that is one from before the last keys: the app did not take
+    ///     them in.
+    private func read(in app: NSRunningApplication, again: Bool = false, settles: Bool = false,
+                      done: @escaping (AutocompleteFieldSnapshot?) -> Void) {
         let token = readToken
         let geometry = cachedScreens ?? {
             let list = NSScreen.screens
@@ -966,27 +997,34 @@ final class AutocompleteController: ObservableObject {
         let pid = app.processIdentifier
         let bundleID = app.bundleIdentifier
         let checkCode = CompletionPreferences.proseOnly.contains(bundleID ?? "")
+        let earlier = again ? lastRead.flatMap { $0.pid == pid ? $0.earlier : nil } ?? [] : []
         if pid == ProcessInfo.processInfo.processIdentifier {
             // Tabwise itself: AppKit answers on the main thread, after the key just typed has been handled.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard token == self.readToken else { return }
                     let snapshot = AutocompleteField.readOwn()
-                    self.lastRead = snapshot.map { (pid, $0) }
+                    self.lastRead = snapshot.map { (pid, $0, []) }
                     done(snapshot)
                 }
             }
             return
         }
         readQueue.async {
-            let snapshot = AutocompleteField.read(screenHeight: height, screens: screens, bundleID: bundleID, checkCode: checkCode)
+            let snapshot = AutocompleteField.read(screenHeight: height, screens: screens, bundleID: bundleID, checkCode: checkCode,
+                                                  earlier: earlier)
             // Chromium and Electron build their tree on request: ask again so the next key finds the field.
             if snapshot == nil { AutocompleteField.wake(app) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard token == self.readToken else { return }
+                    if let snapshot, snapshot.behind { return done(snapshot) }
                     let snapshot = snapshot.map { self.placed($0, in: app) }.flatMap { self.agentPrompt($0, in: app) }
-                    self.lastRead = snapshot.map { (pid, $0) }
+                    // The app is behind the keys typed: the text with them stays what the next key is predicted from.
+                    if !settles, let snapshot, let last = self.lastRead, last.pid == pid, last.earlier.contains(snapshot.before) {
+                        return done(snapshot)
+                    }
+                    self.lastRead = snapshot.map { (pid, $0, []) }
                     done(snapshot)
                 }
             }
@@ -1103,12 +1141,13 @@ final class AutocompleteController: ObservableObject {
         refreshWork = nil
         guard let app = frontApp, isActive(in: app) else { return }
         let expected = self.expected
-        read(in: app) { [weak self] snapshot in
+        let last = attempt >= expectAttempts
+        read(in: app, again: expected != nil && !last, settles: last) { [weak self] snapshot in
             guard let self else { return }
             // Read before the app took in the key (it still shows the text before it), or something else changed the text:
             // look again in a moment rather than suggest for text that is about to change.
             if let snapshot, let expected, snapshot.before != expected.new,
-               attempt < (snapshot.before == expected.old ? self.expectAttempts : self.unexpectedAttempts) {
+               attempt < (expected.earlier.contains(snapshot.before) ? self.expectAttempts : self.unexpectedAttempts) {
                 self.readAgain(after: self.expectInterval) { self.refreshProposal(eager: eager, attempt: attempt + 1) }
                 return
             }
@@ -1317,7 +1356,10 @@ final class AutocompleteController: ObservableObject {
             Log.autocomplete.debug("suggestion served from: learned phrase")
             upcoming = nil
             present(learned, truncated: false, token: token, snapshot: snapshot, after: after, maxWords: maxWords, app: app, learned: true)
-            if proposal != nil { return }
+            if proposal != nil {
+                scheduleUnload()
+                return
+            }
         }
         guard let model = activeModel else { return }
         let prompt = self.prompt(for: snapshot, in: app)
@@ -1479,7 +1521,7 @@ final class AutocompleteController: ObservableObject {
     private func followUp(after anchor: String, attempt: Int = 0) {
         if attempt == 0 { readToken += 1 }
         guard let app = frontApp, isActive(in: app) else { return }
-        read(in: app) { [weak self] snapshot in
+        read(in: app, again: true) { [weak self] snapshot in
             guard let self else { return }
             if let snapshot, snapshot.before == anchor {
                 self.lastTyped = nil
@@ -1513,7 +1555,7 @@ final class AutocompleteController: ObservableObject {
         }
         // New messages may have come in while typing. The context stays as it is unless the window turns out to say otherwise.
         if let read = windowText, read.key == key, read.picture, !windowReading, usesPicture(of: app),
-           Date().timeIntervalSince(read.read) > Self.pictureSeconds {
+           Date().timeIntervalSince(read.read) > (power.warms ? Self.pictureSeconds : Self.pictureSecondsSparing) {
             readWindow(key: key, app: app, snapshot: snapshot)
         }
         if let saved = fieldContext, saved.key == key {
@@ -1647,7 +1689,7 @@ final class AutocompleteController: ObservableObject {
     private func settle(attempt: Int = 0) {
         if attempt == 0 { readToken += 1 }
         guard case .completion = proposal, let app = frontApp, isActive(in: app) else { return }
-        read(in: app) { [weak self] snapshot in
+        read(in: app, again: true) { [weak self] snapshot in
             guard let self, case .completion(let completion) = self.proposal else { return }
             if let snapshot, !snapshot.hasSelection, snapshot.before == completion.anchor {
                 self.lastTyped = nil
@@ -1888,6 +1930,7 @@ final class AutocompleteController: ObservableObject {
         let rejections = store.phraseRejections
         let strength = prefs.personalStrength
         Task.detached(priority: .utility) {
+            samples.prepareRelevant()
             let builtPhrases = CompletionPhrases(samples: samples.samples, rejected: rejections)
             let frequent = builtPhrases.frequent()
             let vocabulary = samples.vocabulary()
@@ -1986,9 +2029,9 @@ final class AutocompleteController: ObservableObject {
             let outcome = CompletionEvaluation.score(suggestion: suggestion, truth: item.truth, maxWords: prefs.maxWords)
             accumulator.add(outcome, midWord: item.midWord, milliseconds: milliseconds)
             each?(item, suggestion, outcome)
+            scheduleUnload()
             progress?(index + 1, cases.count)
         }
-        scheduleUnload()
         return accumulator.report
     }
 
@@ -2029,6 +2072,9 @@ final class AutocompleteController: ObservableObject {
 
     private func loadedCompleter(for model: CompletionSource) async -> (any CompletionEngine)? {
         let identity = model.identity
+        // Every use of the model goes through here, also the ones that write ahead or start on the key: the time without a
+        // suggestion starts over with each, or the model would leave memory in the middle of a text.
+        defer { if completer?.identity == identity { scheduleUnload() } }
         if let completer, completer.identity == identity { return completer }
         let adapter = adapterIdentity(for: model)
         if let loading, loading.identity == identity { return await loading.task.value }
@@ -2115,13 +2161,19 @@ final class AutocompleteController: ObservableObject {
         CompletionAdapterTraining.shared.start(model: target.file, size: Self.fileSize(target.file), base: target.base, examples: examples)
     }
 
-    /// The model leaves memory after `CompletionPower.keepModelSeconds` without a suggestion.
+    /// The model leaves memory after `CompletionPower.keepModelSeconds` without a suggestion. Called for every key: it only
+    /// notes the time, and the one task that waits looks at it when it wakes up.
     private func scheduleUnload() {
-        idleTask?.cancel()
-        let seconds = UInt64(CompletionPower.keepModelSeconds)
+        lastUse = DispatchTime.now().uptimeNanoseconds
+        guard idleTask == nil else { return }
+        let keep = UInt64(CompletionPower.keepModelSeconds) * 1_000_000_000
         idleTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
-            guard !Task.isCancelled else { return }
+            while let used = self?.lastUse {
+                let idle = DispatchTime.now().uptimeNanoseconds - used
+                guard idle < keep else { break }
+                try? await Task.sleep(nanoseconds: keep - idle)
+                guard !Task.isCancelled else { return }
+            }
             self?.unload()
         }
     }

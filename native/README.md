@@ -58,7 +58,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 ```
 
 It installs to `%LOCALAPPDATA%\Programs\Tabwise`, adds a Start menu shortcut and starts at sign-in. The first start
-downloads llama.cpp (38 MB) and the model (about 1 GB). `-Uninstall` removes it.
+downloads llama.cpp (38 MB) and the model (about 1 GB). A Tabwise made for another llama.cpp release downloads that one at its first start, and goes on with the old one when that fails. `-Uninstall` removes it.
 
 **Omarchy / Arch:**
 

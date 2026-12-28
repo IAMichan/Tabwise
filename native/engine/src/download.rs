@@ -138,6 +138,54 @@ pub fn find_server_in(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Holds the llama.cpp release that is in the folder.
+const BUILD_FILE: &str = "tabwise-build.txt";
+
+/// Whether the llama.cpp in `dir` is the release this Tabwise was made for. Without the note it is from before Tabwise
+/// wrote one, so it can be any release.
+pub fn is_current(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(BUILD_FILE)).is_ok_and(|build| build.trim() == LLAMA_BUILD)
+}
+
+/// The `llama-server` in `dir`, first replaced with `fetch` when it is missing or, with `update`, of another release. One
+/// that cannot be replaced now (no network) is still used. The flag says whether that happened.
+pub fn ready(dir: &Path, update: bool, fetch: impl FnOnce() -> Result<PathBuf, String>) -> Result<(PathBuf, bool), String> {
+    let installed = find_server_in(dir);
+    if let Some(server) = &installed {
+        if !update || is_current(dir) {
+            return Ok((server.clone(), false));
+        }
+    }
+    match (fetch(), installed) {
+        (Ok(server), _) => Ok((server, false)),
+        (Err(e), Some(server)) => {
+            crate::log!("llama.cpp not updated, going on with the one that is here: {e}");
+            Ok((server, true))
+        }
+        (Err(e), None) => Err(e),
+    }
+}
+
+/// Puts the new release in `staging` in the place of `dir`. The old one stays whole when that fails (on Windows a
+/// program that still runs keeps its folder in place).
+fn replace(dir: &Path, staging: &Path) -> Result<PathBuf, String> {
+    if find_server_in(staging).is_none() {
+        return Err("llama-server is not in the llama.cpp download".into());
+    }
+    std::fs::write(staging.join(BUILD_FILE), LLAMA_BUILD).map_err(|e| e.to_string())?;
+    let old = dir.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    if dir.exists() {
+        std::fs::rename(dir, &old).map_err(|e| e.to_string())?;
+    }
+    if let Err(e) = std::fs::rename(staging, dir) {
+        let _ = std::fs::rename(&old, dir);
+        return Err(e.to_string());
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    find_server_in(dir).ok_or_else(|| "llama-server is gone".to_string())
+}
+
 /// Downloads and unpacks llama.cpp into `dir`; returns the path of `llama-server`.
 pub fn llama(dir: &Path, progress: &dyn Fn(u64, u64) -> bool) -> Result<PathBuf, String> {
     let asset = llama_asset().ok_or("llama.cpp has no ready build for this system")?;
@@ -149,9 +197,7 @@ pub fn llama(dir: &Path, progress: &dyn Fn(u64, u64) -> bool) -> Result<PathBuf,
     file(&url, &archive, progress)?;
     unpack(&archive, &staging)?;
     let _ = std::fs::remove_file(&archive);
-    let _ = std::fs::remove_dir_all(dir);
-    std::fs::rename(&staging, dir).map_err(|e| e.to_string())?;
-    find_server_in(dir).ok_or_else(|| "llama-server is not in the llama.cpp download".to_string())
+    replace(dir, &staging)
 }
 
 #[cfg(windows)]
@@ -200,6 +246,40 @@ mod tests {
 
     fn target(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("tabwise-download-{}-{name}.gguf", std::process::id()))
+    }
+
+    /// A folder with a `llama-server` that holds `text`.
+    fn build(dir: &Path, text: &str) {
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin").join(server_name()), text).unwrap();
+    }
+
+    #[test]
+    fn llama_of_another_release_is_replaced() {
+        let home = std::env::temp_dir().join(format!("tabwise-llama-{}", std::process::id()));
+        let (dir, staging) = (home.join("llama"), home.join("llama.new"));
+        let text = |server: &Path| std::fs::read_to_string(server).unwrap();
+        // From before the note was written, and no network: still used.
+        build(&dir, "old");
+        let (server, failed) = ready(&dir, true, || Err("no network".into())).unwrap();
+        assert!(failed && text(&server) == "old");
+        // Not asked to look again.
+        assert!(!ready(&dir, false, || panic!("no download")).unwrap().1);
+        // A download without the program leaves the old one alone.
+        std::fs::create_dir_all(&staging).unwrap();
+        assert!(ready(&dir, true, || replace(&dir, &staging)).unwrap().1);
+        build(&staging, "new");
+        let (server, failed) = ready(&dir, true, || replace(&dir, &staging)).unwrap();
+        assert!(!failed && text(&server) == "new" && is_current(&dir));
+        assert!(!staging.exists() && !home.join("llama.old").exists());
+        // The right release: nothing to download.
+        assert!(!ready(&dir, true, || panic!("no download")).unwrap().1);
+        // A later Tabwise wants another one.
+        std::fs::write(dir.join(BUILD_FILE), "b1").unwrap();
+        assert!(!is_current(&dir));
+        // Nothing there at all: the download has to work.
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(ready(&dir, true, || Err("no network".into())).is_err());
     }
 
     #[test]

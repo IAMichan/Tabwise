@@ -514,7 +514,18 @@ mod tests {
             let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "key");
             let server = std::thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
-                let _ = socket.read(&mut [0u8; 4096]);
+                // All of it: closing with a part unread resets the connection, and the answer is lost.
+                let (mut request, mut buffer) = (Vec::new(), [0u8; 4096]);
+                loop {
+                    let n = socket.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..n]);
+                    let text = String::from_utf8_lossy(&request).to_lowercase();
+                    let length = text.split_once("content-length: ").and_then(|(_, l)| l.lines().next()?.trim().parse::<usize>().ok());
+                    let body = text.split_once("\r\n\r\n").map(|(_, body)| body.len());
+                    if n == 0 || body.is_some_and(|b| b >= length.unwrap_or(0)) {
+                        break;
+                    }
+                }
                 write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             });
             let result = client.complete("a", "", CompletionOptions::new(6, 0.3), &|| false, &mut |_| {});

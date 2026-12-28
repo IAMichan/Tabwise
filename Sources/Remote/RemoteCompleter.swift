@@ -2,7 +2,8 @@ import Foundation
 
 /// Autocomplete on a model outside this app (`AIProvider`): a model API with your key, Ollama or LM Studio, or your
 /// subscription through Claude Code or Codex. It asks once typing pauses (`AIProvider.pauseNanoseconds`), one request at a
-/// time: a newer key or `cancel()` drops the one before. It reads the same prompt as a model on this Mac (instructions,
+/// time: a newer key or `cancel()` stops the one before, also at the other end (a server on this Mac would go on writing it and
+/// answer the next one later). It reads the same prompt as a model on this Mac (instructions,
 /// facts about you, the window and the screen around the field) and answers with the text written back and its
 /// continuation (`RemoteCompletion`). It writes no candidates side by side, no other words and nothing ahead: each of those
 /// would be another request.
@@ -16,6 +17,8 @@ final class RemoteCompleter: CompletionEngine, @unchecked Sendable {
 
     private let lock = NSLock()
     private var latest = 0
+    /// The request under way.
+    private var running: Task<String?, Never>?
     private let transport: TextGeneratorTransport
 
     init(provider: AIProvider, model: String, transport: TextGeneratorTransport = URLSessionTextTransport()) {
@@ -24,25 +27,41 @@ final class RemoteCompleter: CompletionEngine, @unchecked Sendable {
         self.transport = transport
     }
 
-    func cancel() { lock.withLock { latest += 1 } }
+    func cancel() { _ = next() }
+
+    /// Starts a new turn and stops the request of the one before it.
+    private func next() -> Int {
+        let (id, old) = lock.withLock { () -> (Int, Task<String?, Never>?) in
+            latest += 1
+            defer { running = nil }
+            return (latest, running)
+        }
+        old?.cancel()
+        return id
+    }
 
     private func current(_ id: Int) -> Bool { lock.withLock { latest == id } && !Task.isCancelled }
 
     func complete(prompt: CompletionPrompt, options: CompletionOptions, partial: (@Sendable (String) -> Void)?,
                   branches: (@Sendable ([CompletionResult]) -> Void)?) async -> CompletionResult? {
-        let id = lock.withLock { latest += 1; return latest }
+        let id = next()
         following.start(id)
         defer { following.stop(id) }
         try? await Task.sleep(nanoseconds: provider.pauseNanoseconds)
         guard current(id) else { return nil }
         let typed = RemoteCompletion.typed(prompt)
         let request = RemoteCompletion.prompt(prompt)
-        let answer: String?
-        if provider.isSubscription {
-            answer = await AgentCLI.answer(provider, model: model, prompt: request)
-        } else {
-            answer = await ask(request)
+        // Started under the lock, so a `cancel()` right now either keeps it from starting or finds it.
+        let work = lock.withLock { () -> Task<String?, Never>? in
+            guard latest == id else { return nil }
+            running = Task { [self] in
+                provider.isSubscription ? await AgentCLI.answer(provider, model: model, prompt: request) : await ask(request)
+            }
+            return running
         }
+        guard let work else { return nil }
+        let answer = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        lock.withLock { if latest == id { running = nil } }
         guard let answer, current(id), let rest = RemoteCompletion.continuation(of: answer, before: typed) else { return nil }
         return CompletionResult(text: rest, truncated: false)
     }

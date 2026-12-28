@@ -34,7 +34,7 @@ app without the rest of Nook. Nook keeps its own copy.
 - Learns from your own writing, encrypted on this Mac (the key lives in your Keychain), and can train a personal model
   (a LoRA adapter) on it, on this Mac.
 - An emoji picker (`:smile`), typo fixes, other words for a selected word, and statistics.
-- Pauses on battery by default, or runs lighter there.
+- Runs lighter on battery by default, or pauses there.
 
 See [docs/AUTOCOMPLETE.md](docs/AUTOCOMPLETE.md) for how it works.
 

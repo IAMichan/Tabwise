@@ -152,10 +152,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Select Xcode 27
-        run: |
-          XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
-          sudo xcode-select -s "$XCODE"
-          xcodebuild -version
+        run: scripts/select-xcode.sh
 
       - name: Install XcodeGen
         run: brew install xcodegen

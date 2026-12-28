@@ -4,9 +4,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use windows::core::HSTRING;
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
-};
+use windows::Win32::System::DataExchange::{GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW};
 
 fn secret_formats() -> &'static [u32; 2] {
     static FORMATS: OnceLock<[u32; 2]> = OnceLock::new();
@@ -19,16 +17,10 @@ fn secret_formats() -> &'static [u32; 2] {
 }
 
 /// Password managers mark what they copy with one of these formats, so clipboard history and other readers skip it.
+/// Asked without opening the clipboard: that fails while another app has it open, and a secret would then pass as text.
 fn clipboard_is_secret() -> bool {
     let formats = secret_formats();
-    unsafe {
-        if OpenClipboard(None).is_err() {
-            return false;
-        }
-        let secret = formats.iter().any(|&format| format != 0 && IsClipboardFormatAvailable(format).is_ok());
-        let _ = CloseClipboard();
-        secret
-    }
+    formats.iter().any(|&format| format != 0 && unsafe { IsClipboardFormatAvailable(format) }.is_ok())
 }
 
 /// The text on the clipboard, trimmed; `None` when it is empty, not text, or marked secret.

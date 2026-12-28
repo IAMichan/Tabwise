@@ -55,6 +55,8 @@ pub struct Font {
 #[derive(Debug, Clone, Default)]
 pub struct Read {
     pub field: Field,
+    /// The foreground window it was read in.
+    pub window: isize,
     pub caret: Option<Rect>,
     pub bounds: Option<Rect>,
     pub font: Option<Font>,
@@ -67,6 +69,11 @@ pub enum Skip {
     Elevated,
     OwnApp,
     SecureDesktop,
+}
+
+/// The window that has the focus now, as in [`Read::window`].
+pub fn foreground() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
 }
 
 pub fn com() {
@@ -422,7 +429,8 @@ fn read_inner(config: &Config, before_only: bool) -> Result<Read, Skip> {
             })
         };
         let window_title = if before_only { String::new() } else { title(hwnd) };
-        let mut result = Read { field: Field { app, title: window_title, ..Default::default() }, bounds, ..Default::default() };
+        let mut result =
+            Read { field: Field { app, title: window_title, ..Default::default() }, window: hwnd.0 as isize, bounds, ..Default::default() };
 
         if let (Some(pattern), true) = (text.as_ref(), editable_document) {
             let selection = pattern.GetSelection().ok();

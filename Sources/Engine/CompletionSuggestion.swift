@@ -704,6 +704,15 @@ enum CompletionTyping {
         }) else { return nil }
         return before + characters
     }
+
+    /// How many keys an app can be behind: more texts than this are not kept.
+    static let earlierLimit = 16
+
+    /// The texts an app that is behind may still show, after one more key: the ones before it and the text it was typed in.
+    /// Without the text there is now, which is no sign of being behind (a letter typed and deleted again).
+    static func earlier(_ earlier: [String], then before: String, now: String) -> [String] {
+        Array((earlier + [before]).filter { $0 != now }.suffix(earlierLimit))
+    }
 }
 
 /// Suggestions made recently in one field, kept by the text they continue. When the text comes back to one of them (Delete

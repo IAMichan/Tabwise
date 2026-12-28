@@ -33,6 +33,8 @@ struct AutocompleteFieldSnapshot {
     var textColor: CompletionTextColor?
     /// A code editor or terminal inside an editor app (see `CompletionFieldKind`); only checked where it matters.
     var isCode = false
+    /// The app has not taken in the last keys yet: only the text was read, nothing else is filled in.
+    var behind = false
 
     /// Where a card or the emoji picker goes (see `CompletionPlacement.cardAnchor`).
     var cardAnchor: CGRect? { CompletionPlacement.cardAnchor(caret: caret, field: fieldFrame, fontSize: fontSize) }
@@ -74,7 +76,10 @@ enum AutocompleteField {
     ///   - screens: every screen's frame, taken on the main thread: a cursor on none of them is not believed.
     ///   - bundleID: the frontmost app's bundle identifier (used to skip 40-level `AXWebArea` climbs in native apps).
     ///   - checkCode: tell a code editor or terminal from a chat input (code editors like VS Code, see `isCode`).
-    static func read(screenHeight: CGFloat, screens: [CGRect] = [], bundleID: String? = nil, checkCode: Bool = false) -> AutocompleteFieldSnapshot? {
+    ///   - earlier: the texts before the keys just typed. While the field still shows one of them, the read stops there (see
+    ///     `AutocompleteFieldSnapshot.behind`): the cursor, the font and the site are more questions to an app that is busy.
+    static func read(screenHeight: CGFloat, screens: [CGRect] = [], bundleID: String? = nil, checkCode: Bool = false,
+                     earlier: [String] = []) -> AutocompleteFieldSnapshot? {
         guard AXIsProcessTrusted(), let element = focusedElement() else { return nil }
         // Tabwise's own fields are read through AppKit (`readOwn`): asking itself through accessibility would wait on its own
         // main thread.
@@ -107,9 +112,13 @@ enum AutocompleteField {
            range.location >= 0, range.location + range.length <= (value as NSString).length {
             let text = value as NSString
             let cursor = range.location + range.length
+            let before = clean(text.substring(to: range.location)), after = clean(text.substring(from: cursor))
+            if range.length == 0, earlier.contains(before) {
+                return AutocompleteFieldSnapshot(before: before, after: after, hasSelection: false, behind: true)
+            }
             snapshot = AutocompleteFieldSnapshot(
-                before: clean(text.substring(to: range.location)),
-                after: clean(text.substring(from: cursor)),
+                before: before,
+                after: after,
                 hasSelection: range.length > 0,
                 caret: caretRect(in: element, at: cursor, text: text).map(flip)
             )
@@ -122,6 +131,10 @@ enum AutocompleteField {
         } else if let marked = markerText(in: element) {
             // A rich editor without a plain value: the text comes from the text markers.
             snapshot = marked
+            if !marked.hasSelection, earlier.contains(marked.before) {
+                snapshot.behind = true
+                return snapshot
+            }
             snapshot.caret = markerCaret(in: element).map(flip)
         } else {
             return nil
@@ -280,20 +293,34 @@ enum AutocompleteField {
     /// element. Not a slider or stepper whose value can be set, a search box, an address bar or a page you only read.
     private static func isEditable(_ element: AXUIElement, role: String?, subrole: String?, roleDescription: String?,
                                    identifier: String?, label: String?, editable: Bool, hasValue: Bool) -> Bool {
-        var settable: DarwinBoolean = false
-        let canSet = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
-        return CompletionFieldKind.isWritable(CompletionFieldKind.Element(
+        var field = CompletionFieldKind.Element(
             role: role, subrole: subrole, roleDescription: roleDescription, identifier: identifier,
-            label: label, settable: canSet, editable: editable, textValue: hasValue
-        ))
+            label: label, settable: false, editable: editable, textValue: hasValue
+        )
+        // Nearly always decided by what is known already. Whether the value can be set only matters for an element of another
+        // kind that has a text value, and asking is another round trip to the app, on every read.
+        if CompletionFieldKind.isWritable(field) { return true }
+        guard hasValue else { return false }
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
+        field.settable = true
+        return CompletionFieldKind.isWritable(field)
     }
 
     // MARK: Text
 
     /// Web content gives spaces as non-breaking spaces, and some editors end with an object replacement character.
+    ///
+    /// The result is a native Swift string. What Accessibility gives is a wrapped UTF-16 `NSString` as soon as the text holds
+    /// one "é" or "’", and every count, prefix or comparison of it is then some forty times slower (5 ms per count of an
+    /// 80 000-character document), several times per key on the main thread. Copied here once, on the reading queue.
     private static func clean(_ text: String) -> String {
+        var text = text
+        text.makeContiguousUTF8()
         guard text.contains("\u{00A0}") || text.contains("\u{FFFC}") else { return text }
-        return text.replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{FFFC}", with: "")
+        text = text.replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{FFFC}", with: "")
+        text.makeContiguousUTF8()
+        return text
     }
 
     /// Before and after the cursor from text markers: from the start of the field to the selection, and from the selection to

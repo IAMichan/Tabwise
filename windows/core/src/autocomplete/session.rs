@@ -1,7 +1,10 @@
 //! The suggestion on screen and what keys and reads do to it: the platform-free part of the Mac's
 //! `AutocompleteController` (accepting a word or all, typing through, dismissing).
 
-use super::suggestion::{AcceptOptions, CompletionSuggestion};
+use std::collections::VecDeque;
+
+use super::prompt::CompletionPrompt;
+use super::suggestion::{AcceptOptions, CompletionOptions, CompletionResult, CompletionSuggestion};
 
 /// A suggestion on screen in one field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +116,11 @@ impl Session {
         ReadOutcome::Kept
     }
 
+    /// Whether the suggestion belongs to this text in this app. The window title is left out: some change it by themselves.
+    pub fn fits(&self, app: &str, before: &str) -> bool {
+        self.proposal.as_ref().is_some_and(|p| p.app == app && p.anchor == before)
+    }
+
     /// Takes the next word (or all) for typing. `None` when nothing is on screen.
     pub fn accept(&mut self, all: bool, options: AcceptOptions) -> Option<Accepted> {
         let proposal = self.proposal.as_mut()?;
@@ -131,6 +139,51 @@ impl Session {
             self.proposal = None;
         }
         Some(Accepted { text, first, finished, app, anchor })
+    }
+}
+
+struct Remembered {
+    prompt: CompletionPrompt,
+    options: CompletionOptions,
+    result: Option<CompletionResult>,
+}
+
+/// What the model said about the text in this field, also when it had nothing to say. The model is asked greedily, so the
+/// same prompt gives the same answer: a space after a word (left out of the prompt), an arrow key or a typo taken back
+/// needs no new request. In memory only, and one field at a time. After `CompletionMemo` on the Mac.
+#[derive(Default)]
+pub struct Memo {
+    entries: VecDeque<Remembered>,
+}
+
+impl Memo {
+    const LIMIT: usize = 32;
+
+    pub fn remember(&mut self, prompt: CompletionPrompt, options: CompletionOptions, result: Option<CompletionResult>) {
+        self.entries.retain(|e| e.prompt.context == prompt.context && !(e.prompt.text == prompt.text && e.options == options));
+        self.entries.push_back(Remembered { prompt, options, result });
+        if self.entries.len() > Self::LIMIT {
+            self.entries.pop_front();
+        }
+    }
+
+    pub fn forget(&mut self) {
+        self.entries.clear();
+    }
+
+    /// The answer to this prompt, or what is left of the answer to an earlier one this text went along with. `None`: the
+    /// model has to be asked; `Some(None)`: it was, and was not sure enough.
+    pub fn recall(&self, prompt: &CompletionPrompt, options: &CompletionOptions) -> Option<Option<CompletionResult>> {
+        let known = || self.entries.iter().rev().filter(|e| e.options == *options && e.prompt.context == prompt.context);
+        if let Some(same) = known().find(|e| e.prompt.text == prompt.text) {
+            return Some(same.result.clone());
+        }
+        known().find_map(|e| {
+            let result = e.result.as_ref()?;
+            let typed = prompt.text.strip_prefix(e.prompt.text.as_str())?;
+            let rest = result.text.strip_prefix(typed)?;
+            (!rest.trim().is_empty()).then(|| Some(CompletionResult { text: rest.to_string(), ..*result }))
+        })
     }
 }
 
@@ -198,5 +251,47 @@ mod tests {
         // The app now shows the word Tabwise typed.
         assert_eq!(s.on_read("field", "I will see"), ReadOutcome::Kept);
         assert_eq!(s.proposal().unwrap().suggestion.remaining(), " you tomorrow.");
+    }
+
+    #[test]
+    fn fits_only_its_own_text() {
+        let mut s = session();
+        assert!(s.fits("outlook", "I will"));
+        assert!(!s.fits("outlook", "I will not"), "clicked elsewhere while the model wrote");
+        assert!(!s.fits("notepad", "I will"));
+        s.accept(false, AcceptOptions::default());
+        assert!(s.fits("outlook", "I will see"));
+        s.dismiss();
+        assert!(!s.fits("outlook", "I will see"));
+    }
+
+    #[test]
+    fn memo_answers_what_was_asked_before() {
+        let prompt = |context: &str, text: &str| CompletionPrompt { context: context.into(), text: text.into() };
+        let answer = |text: &str| Some(CompletionResult { text: text.into(), truncated: true, unfinished: false });
+        let options = CompletionOptions::new(8, 0.5);
+        let mut memo = Memo::default();
+        assert_eq!(memo.recall(&prompt("a", "I will"), &options), None);
+        memo.remember(prompt("a", "I will"), options, answer(" see you"));
+        memo.remember(prompt("a", "Maybe"), options, None);
+        assert_eq!(memo.recall(&prompt("a", "I will"), &options), Some(answer(" see you")));
+        assert_eq!(memo.recall(&prompt("a", "Maybe"), &options), Some(None), "not sure then, not sure now");
+        // A typo taken back halfway through the suggestion.
+        assert_eq!(memo.recall(&prompt("a", "I will s"), &options), Some(answer("ee you")));
+        // Another way, its end, other context or other certainty: the model is asked.
+        assert_eq!(memo.recall(&prompt("a", "I will go"), &options), None);
+        assert_eq!(memo.recall(&prompt("a", "I will see you"), &options), None);
+        assert_eq!(memo.recall(&prompt("a", "Maybe not"), &options), None);
+        assert_eq!(memo.recall(&prompt("b", "I will"), &options), None);
+        assert_eq!(memo.recall(&prompt("a", "I will"), &options.continuing()), None);
+        // Another field: the text of the first is gone.
+        memo.remember(prompt("b", "Hello"), options, None);
+        assert_eq!(memo.recall(&prompt("a", "I will"), &options), None);
+        for i in 0..100 {
+            memo.remember(prompt("b", &format!("Hello {i}")), options, None);
+        }
+        assert_eq!(memo.entries.len(), Memo::LIMIT);
+        memo.forget();
+        assert_eq!(memo.recall(&prompt("b", "Hello 99"), &options), None);
     }
 }

@@ -54,30 +54,47 @@ struct CompletionSamples: Codable, Equatable {
 
     var count: Int { samples.count }
 
-    /// The samples that show best how the user writes here: the ones about the same thing as `topic` (see
-    /// `CompletionContext.topic`) first, then this app's newest. Another app's writing only comes along when it shares words
-    /// with the topic: a work mail next to a chat with a friend, or another language, makes the model write the wrong thing.
-    /// A sample the text in the field already holds (`excluding`) is left out: the model would copy it.
-    /// Bounded in-memory cache of `MemoryText.tokens(sample.text)` so `relevant()` does not re-fold and re-stem up to
-    /// 800 samples every time a field context is built.
+    /// Bounded in-memory caches of each sample's words and of the words of its context, so `relevant()` does not re-fold and
+    /// re-stem up to 800 samples, nor split their contexts, every time a field context is built (on the main thread).
     private final class TokenBox: NSObject {
         let tokens: Set<String>
         init(_ tokens: Set<String>) { self.tokens = tokens }
     }
-    private static let tokenCache: NSCache<NSString, TokenBox> = {
+    private static func makeCache() -> NSCache<NSString, TokenBox> {
         let cache = NSCache<NSString, TokenBox>()
         cache.countLimit = 1_000
         return cache
-    }()
+    }
+    private static let tokenCache = makeCache()
+    private static let contextCache = makeCache()
 
-    private static func cachedTokens(for text: String) -> Set<String> {
+    private static func cached(_ text: String, in cache: NSCache<NSString, TokenBox>, make: (String) -> Set<String>) -> Set<String> {
         let key = text as NSString
-        if let box = tokenCache.object(forKey: key) { return box.tokens }
-        let tokens = MemoryText.tokens(text)
-        tokenCache.setObject(TokenBox(tokens), forKey: key)
+        if let box = cache.object(forKey: key) { return box.tokens }
+        let tokens = make(text)
+        cache.setObject(TokenBox(tokens), forKey: key)
         return tokens
     }
 
+    private static func textTokens(_ sample: Sample) -> Set<String> { cached(sample.text, in: tokenCache, make: MemoryText.tokens) }
+
+    private static func contextTokens(_ sample: Sample) -> Set<String> {
+        guard let context = sample.context else { return [] }
+        return cached(context, in: contextCache) { Set($0.split(separator: " ").map(String.init)) }
+    }
+
+    /// Fills the caches `relevant` reads, off the main thread: the first field written in then does not wait for it.
+    func prepareRelevant() {
+        for sample in samples where sample.text.count >= minPromptLength {
+            _ = Self.textTokens(sample)
+            _ = Self.contextTokens(sample)
+        }
+    }
+
+    /// The samples that show best how the user writes here: the ones about the same thing as `topic` (see
+    /// `CompletionContext.topic`) first, then this app's newest. Another app's writing only comes along when it shares words
+    /// with the topic: a work mail next to a chat with a friend, or another language, makes the model write the wrong thing.
+    /// A sample the text in the field already holds (`excluding`) is left out: the model would copy it.
     func relevant(for app: String, about topic: String = "", excluding own: String = "", limit: Int = 3) -> [String] {
         let wanted = MemoryText.tokens(topic)
         let field = own.lowercased()
@@ -88,14 +105,8 @@ struct CompletionSamples: Codable, Equatable {
             if !field.isEmpty, field.contains(sample.text.prefix(80).lowercased()) { continue }
             var shared = 0
             if !wanted.isEmpty {
-                let textTokens = Self.cachedTokens(for: sample.text)
-                for token in wanted {
-                    if textTokens.contains(token) {
-                        shared += 1
-                    } else if let context = sample.context, context.split(separator: " ").contains(Substring(token)) {
-                        shared += 1
-                    }
-                }
+                let text = Self.textTokens(sample), context = Self.contextTokens(sample)
+                for token in wanted where text.contains(token) || context.contains(token) { shared += 1 }
             }
             guard sameApp || shared >= Self.sharedWordsFromOtherApps else { continue }
             // Newer writing breaks a tie: 0 for the oldest, up to 1 for the newest.
@@ -293,8 +304,11 @@ struct CompletionPhrases: Sendable {
 
     /// Lowercased, without punctuation or symbols around it: "Groet," and "groet" are the same word.
     static func normalized(_ word: String) -> String {
-        word.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.symbols))
+        word.lowercased().trimmingCharacters(in: trimmed)
     }
+
+    /// Made once: this runs for every word of every sample each time the phrases are learned again.
+    private static let trimmed = CharacterSet.punctuationCharacters.union(.symbols)
 }
 
 /// Counters per day and per app, for Settings › Autocomplete › Statistics. Files written by older versions (without `takes` or

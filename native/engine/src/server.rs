@@ -20,10 +20,17 @@ impl Device {
     /// Integrated graphics share the computer's memory and are much slower than a graphics card.
     pub fn integrated(&self) -> bool {
         let d = self.description.to_lowercase();
-        (d.contains("intel") && !d.contains("arc(tm) a") && !d.contains("arc a"))
-            || d.contains("llvmpipe")
-            || d.contains("radeon(tm) graphics")
+        (d.contains("intel") && !d.contains("arc(tm) a") && !d.contains("arc a")) || d.contains("llvmpipe") || integrated_radeon(&d)
     }
+}
+
+/// AMD's graphics inside the processor: "AMD Radeon(TM) Graphics" on Windows, "AMD Radeon Graphics (RADV RENOIR)" with
+/// Mesa, or with a number such as 780M. Cards have more to their name ("Radeon RX 6600M", "Radeon Pro W6600").
+fn integrated_radeon(description: &str) -> bool {
+    let Some((_, name)) = description.split_once("radeon") else { return false };
+    let name = name.trim_start().trim_start_matches("(tm)").trim_start();
+    let first = name.split([' ', '(']).next().unwrap_or("");
+    first == "graphics" || first.strip_suffix('m').is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn hide_window(command: &mut Command) {
@@ -381,6 +388,27 @@ mod tests {
         let devices = parse_devices("  Vulkan0: Intel(R) Graphics (ARL) (7800 MiB, 7000 MiB free)");
         assert_eq!(pick_device("auto", &devices), None);
         assert_eq!(pick_device("Vulkan0", &devices).unwrap().id, "Vulkan0");
+    }
+
+    #[test]
+    fn amd_integrated_or_card() {
+        let integrated = |name: &str| Device { id: "Vulkan0".into(), description: name.into(), free_mb: 8000 }.integrated();
+        for name in [
+            "AMD Radeon(TM) Graphics",
+            "AMD Radeon Graphics (RADV RENOIR)",
+            "AMD Radeon 780M Graphics (RADV PHOENIX)",
+            "AMD Radeon(TM) 890M Graphics",
+        ] {
+            assert!(integrated(name), "{name}");
+        }
+        for name in [
+            "AMD Radeon RX 7800 XT (RADV NAVI32)",
+            "AMD Radeon RX 6600M",
+            "AMD Radeon (TM) RX 480 Graphics (RADV POLARIS10)",
+            "AMD Radeon Pro W6600",
+        ] {
+            assert!(!integrated(name), "{name}");
+        }
     }
 
     #[test]

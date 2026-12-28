@@ -93,7 +93,8 @@ enum AgentCLI {
         process.standardError = FileHandle.nullDevice
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
-                guard (try? process.run()) != nil else {
+                // Cancelled before it started: `onCancel` found nothing to stop.
+                guard !Task.isCancelled, (try? process.run()) != nil else {
                     continuation.resume(returning: nil)
                     return
                 }

@@ -86,19 +86,27 @@ const HEADER: &str = "\
 impl Config {
     pub fn load_from(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
-            Ok(text) => match toml::from_str::<Config>(&text) {
-                Ok(config) => config.sanitized(),
-                Err(e) => {
-                    crate::log!("config: {e}; using defaults for what is wrong");
-                    Self::default()
-                }
-            },
+            Ok(text) => Self::parse(&text).unwrap_or_default(),
             Err(_) => {
                 let config = Self::default();
                 config.save_to(path);
                 config
             }
         }
+    }
+
+    /// The settings in `text`, with the default for each one that is wrong; `None` when it is not TOML at all.
+    fn parse(text: &str) -> Option<Self> {
+        // Only the message: the error itself quotes the line, which may be the user's own text (`about_me`).
+        let error = match toml::from_str::<Config>(text) {
+            Ok(config) => return Some(config.sanitized()),
+            Err(e) => e,
+        };
+        crate::log!("config: {}", error.message());
+        let table: toml::Table = toml::from_str(text).ok()?;
+        let good: toml::Table =
+            table.into_iter().filter(|(k, v)| toml::Table::from_iter([(k.clone(), v.clone())]).try_into::<Config>().is_ok()).collect();
+        good.try_into::<Config>().ok().map(Self::sanitized)
     }
 
     pub fn save_to(&self, path: &Path) {
@@ -138,14 +146,20 @@ impl LiveConfig {
         Self { path, stamp, current }
     }
 
-    /// Reads the file again if it changed; true when the config is different now.
+    /// Reads the file again if it changed; true when the config is different now. A file that is gone, empty (an editor
+    /// halfway saving) or not TOML (a typo) changes nothing: falling back to the defaults would turn Tabwise on in apps
+    /// where it is off and load another model.
     pub fn refresh(&mut self) -> bool {
         let stamp = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         if stamp == self.stamp {
             return false;
         }
         self.stamp = stamp;
-        let next = Config::load_from(&self.path);
+        let Ok(text) = std::fs::read_to_string(&self.path) else { return false };
+        if text.trim().is_empty() {
+            return false;
+        }
+        let Some(next) = Config::parse(&text) else { return false };
         let changed = next != self.current;
         self.current = next;
         changed
@@ -171,6 +185,35 @@ mod tests {
         assert_eq!(config.max_words, 3);
         assert_eq!(config.model, "auto");
         assert!(config.enabled);
+    }
+
+    #[test]
+    fn one_wrong_setting_keeps_the_others() {
+        let config = Config::parse("max_words = \"six\"\nenabled = false\ndisabled_apps = [\"code.exe\"]\n").unwrap();
+        assert_eq!(config.max_words, Config::default().max_words);
+        assert!(!config.enabled);
+        assert_eq!(config.disabled_apps, ["code.exe"]);
+        assert!(Config::parse("enabled = = false").is_none());
+    }
+
+    #[test]
+    fn a_broken_or_missing_file_keeps_the_running_config() {
+        let path = std::env::temp_dir().join(format!("tabwise-config-{}.toml", std::process::id()));
+        std::fs::write(&path, "enabled = false\n").unwrap();
+        let mut live = LiveConfig::open(path.clone());
+        for broken in ["enabled = = false", ""] {
+            std::fs::write(&path, broken).unwrap();
+            live.stamp = None;
+            assert!(!live.refresh());
+            assert!(!live.current.enabled);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(!live.refresh());
+        assert!(!live.current.enabled && !path.exists());
+        std::fs::write(&path, "enabled = true\n").unwrap();
+        assert!(live.refresh());
+        assert!(live.current.enabled);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

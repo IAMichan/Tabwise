@@ -1,7 +1,7 @@
 //! Downloads: a model from Hugging Face and llama.cpp from its GitHub releases. Each goes to a `.part` file first and
 //! is renamed when complete, so a cut connection never leaves a broken file behind under the real name.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,39 +12,92 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(60)).build()
 }
 
-/// Downloads `url` to `dest`, calling `progress(done, total)` now and then (total 0 when unknown).
-pub fn file(url: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+/// Tries in a row without a single new byte before a download that was cut off is given up.
+const ATTEMPTS: u32 = 5;
+
+/// A download under way: what is in the `.part` file so far.
+struct Partial {
+    out: std::fs::File,
+    done: u64,
+    /// 0 when unknown.
+    total: u64,
+    /// Which version of the file this is; only that same version is continued.
+    etag: Option<String>,
+}
+
+/// Downloads `url` to `dest`, calling `progress(done, total)` now and then (total 0 when unknown); it stops when that
+/// returns false. When the connection is cut halfway it goes on from there: a model is gigabytes.
+pub fn file(url: &str, dest: &Path, progress: &dyn Fn(u64, u64) -> bool) -> Result<(), String> {
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let part = dest.with_extension("part");
-    let response = agent().get(url).set("User-Agent", "tabwise").call().map_err(|e| format!("download {url}: {e}"))?;
-    let total: u64 = response.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut reader = response.into_reader();
-    let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-    let mut buffer = vec![0u8; 1 << 20];
-    let mut done: u64 = 0;
-    let mut last_report = 0u64;
+    let out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+    let mut partial = Partial { out, done: 0, total: 0, etag: None };
+    let mut failures = 0;
     loop {
-        let n = reader.read(&mut buffer).map_err(|e| format!("download {url}: {e}"))?;
+        let before = partial.done;
+        let Err((error, cut_off)) = fetch(url, &mut partial, progress) else { break };
+        failures = if partial.done > before { 1 } else { failures + 1 };
+        if !cut_off || partial.done == 0 || failures > ATTEMPTS {
+            drop(partial);
+            let _ = std::fs::remove_file(&part);
+            return Err(error);
+        }
+        crate::log!("{error}; going on from {} MB", partial.done >> 20);
+        std::thread::sleep(Duration::from_millis(500 << failures));
+    }
+    partial.out.flush().map_err(|e| e.to_string())?;
+    let (done, total) = (partial.done, partial.total);
+    drop(partial);
+    std::fs::rename(&part, dest).map_err(|e| e.to_string())?;
+    progress(done, total.max(done));
+    Ok(())
+}
+
+/// One request for what is still missing. The error says whether the connection was the problem (then it is worth
+/// another try) or not (no such file, a full disk, told to stop).
+fn fetch(url: &str, partial: &mut Partial, progress: &dyn Fn(u64, u64) -> bool) -> Result<(), (String, bool)> {
+    let disk = |e: std::io::Error| (e.to_string(), false);
+    let mut request = agent().get(url).set("User-Agent", "tabwise");
+    if let (true, Some(etag)) = (partial.done > 0, &partial.etag) {
+        // The rest, or the whole file when it is another version by now.
+        request = request.set("Range", &format!("bytes={}-", partial.done)).set("If-Range", etag);
+    }
+    let response = request.call().map_err(|e| {
+        let cut_off = matches!(&e, ureq::Error::Transport(_)) || matches!(&e, ureq::Error::Status(code, _) if *code >= 500);
+        (format!("download {url}: {e}"), cut_off)
+    })?;
+    let continues =
+        response.status() == 206 && response.header("Content-Range").is_some_and(|r| r.starts_with(&format!("bytes {}-", partial.done)));
+    if !continues {
+        partial.out.set_len(0).map_err(disk)?;
+        partial.out.rewind().map_err(disk)?;
+        partial.done = 0;
+        partial.total = response.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
+        // A weak tag ("W/…") does not promise the same bytes.
+        partial.etag = response.header("ETag").filter(|t| t.starts_with('"')).map(str::to_string);
+    }
+    let mut reader = response.into_reader();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut last_report = partial.done;
+    loop {
+        let n = reader.read(&mut buffer).map_err(|e| (format!("download {url}: {e}"), true))?;
         if n == 0 {
             break;
         }
-        out.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
-        done += n as u64;
-        if done - last_report > 4 << 20 {
-            last_report = done;
-            progress(done, total);
+        partial.out.write_all(&buffer[..n]).map_err(disk)?;
+        partial.done += n as u64;
+        if partial.done - last_report > 4 << 20 {
+            last_report = partial.done;
+            if !progress(partial.done, partial.total) {
+                return Err(("download stopped".into(), false));
+            }
         }
     }
-    out.flush().map_err(|e| e.to_string())?;
-    drop(out);
-    if total > 0 && done != total {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("download {url}: got {done} of {total} bytes"));
+    if partial.total > 0 && partial.done != partial.total {
+        return Err((format!("download {url}: got {} of {} bytes", partial.done, partial.total), true));
     }
-    std::fs::rename(&part, dest).map_err(|e| e.to_string())?;
-    progress(done, total.max(done));
     Ok(())
 }
 
@@ -86,7 +139,7 @@ pub fn find_server_in(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Downloads and unpacks llama.cpp into `dir`; returns the path of `llama-server`.
-pub fn llama(dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
+pub fn llama(dir: &Path, progress: &dyn Fn(u64, u64) -> bool) -> Result<PathBuf, String> {
     let asset = llama_asset().ok_or("llama.cpp has no ready build for this system")?;
     let url = format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_BUILD}/{asset}");
     let staging = dir.with_extension("new");
@@ -119,4 +172,73 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
         let _ = std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Answers one connection per entry of `answers` and returns the requests it got.
+    fn serve(answers: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model.gguf", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for answer in answers {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let n = socket.read(&mut buffer).unwrap();
+                requests.push(String::from_utf8_lossy(&buffer[..n]).to_string());
+                // Fails when the download stops halfway, as it should in one test.
+                let _ = socket.write_all(&answer);
+            }
+            requests
+        });
+        (url, server)
+    }
+
+    fn target(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("tabwise-download-{}-{name}.gguf", std::process::id()))
+    }
+
+    #[test]
+    fn goes_on_after_a_cut_connection() {
+        let (url, server) = serve(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\n\r\nabcd".to_vec(),
+            b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\n\r\nefghij".to_vec(),
+        ]);
+        let dest = target("cut");
+        file(&url, &dest, &|_, _| true).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"abcdefghij");
+        std::fs::remove_file(&dest).unwrap();
+        let requests = server.join().unwrap();
+        assert!(!requests[0].contains("Range"));
+        assert!(requests[1].contains("Range: bytes=4-\r\n") && requests[1].contains("If-Range: \"v1\"\r\n"));
+    }
+
+    #[test]
+    fn starts_over_when_the_file_changed() {
+        let (url, server) = serve(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\n\r\nabcd".to_vec(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nETag: \"v2\"\r\n\r\nxyz".to_vec(),
+        ]);
+        let dest = target("changed");
+        file(&url, &dest, &|_, _| true).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"xyz");
+        std::fs::remove_file(&dest).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stops_when_told_to_or_when_there_is_no_such_file() {
+        let mut big = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", 6 << 20).into_bytes();
+        big.resize(big.len() + (6 << 20), b'x');
+        let (url, server) = serve(vec![big, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()]);
+        let dest = target("stopped");
+        assert_eq!(file(&url, &dest, &|_, _| false).unwrap_err(), "download stopped");
+        assert!(file(&url, &dest, &|_, _| true).unwrap_err().contains("404"));
+        assert!(!dest.exists() && !dest.with_extension("part").exists());
+        server.join().unwrap();
+    }
 }

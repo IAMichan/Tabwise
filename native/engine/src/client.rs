@@ -178,6 +178,24 @@ fn token_probability(chunk: &Value) -> Option<f32> {
     serde_json::from_value::<StreamChunk>(chunk.clone()).ok()?.probability()
 }
 
+/// The error when the prompt has more tokens than llama-server's context.
+pub const TOO_LONG: &str = "llama-server: the prompt is longer than the context";
+
+fn failure(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(400, response) => {
+            let body = response.into_string().unwrap_or_default();
+            // {"error":{"type":"exceed_context_size_error","message":"request (1100 tokens) exceeds the available context size…"}}
+            if body.contains("exceed") && body.contains("context") {
+                TOO_LONG.into()
+            } else {
+                "llama-server: status code 400".into()
+            }
+        }
+        other => format!("llama-server: {other}"),
+    }
+}
+
 pub struct Client {
     agent: ureq::Agent,
     completion_url: String,
@@ -217,12 +235,7 @@ impl Client {
             stop: ["\n", "\r"],
             grammar,
         };
-        let response = self
-            .agent
-            .post(&self.completion_url)
-            .set("Authorization", &self.authorization)
-            .send_json(&body)
-            .map_err(|e| format!("llama-server: {e}"))?;
+        let response = self.agent.post(&self.completion_url).set("Authorization", &self.authorization).send_json(&body).map_err(failure)?;
         let mut reader = BufReader::new(response.into_reader());
         let mut line = String::with_capacity(256);
         let mut stopped_normally = false;
@@ -261,7 +274,7 @@ impl Client {
             .post(&self.completion_url)
             .set("Authorization", &self.authorization)
             .send_json(&body)
-            .map_err(|e| format!("llama-server: {e}"))?
+            .map_err(failure)?
             .into_json()
             .map_err(|e| format!("llama-server: {e}"))?;
         let Some(entry) = value.completion_probabilities.into_iter().next() else {
@@ -491,5 +504,25 @@ mod tests {
         assert!(gate.admit(0.9));
         assert!(gate.admit(0.5));
         assert!(!gate.admit(0.01));
+    }
+
+    #[test]
+    fn tells_a_prompt_that_is_too_long() {
+        use std::io::{Read, Write};
+        let ask = |body: &'static str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "key");
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let _ = socket.read(&mut [0u8; 4096]);
+                write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let result = client.complete("a", "", CompletionOptions::new(6, 0.3), &|| false, &mut |_| {});
+            server.join().unwrap();
+            result.unwrap_err()
+        };
+        let long = r#"{"error":{"code":400,"message":"request (1100 tokens) exceeds the available context size (1024 tokens), try increasing it","type":"exceed_context_size_error"}}"#;
+        assert_eq!(ask(long), TOO_LONG);
+        assert_ne!(ask(r#"{"error":{"code":400,"message":"bad grammar"}}"#), TOO_LONG);
     }
 }

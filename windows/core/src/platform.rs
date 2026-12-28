@@ -50,6 +50,13 @@ pub enum FieldSkip {
     OwnApp,
 }
 
+/// The newest of the requests waiting in `queue`, `first` being the oldest; the others are dropped. Reading a field can
+/// take longer than the time between two keys: only the last read still matters, and waiting for the ones before it would
+/// put every suggestion further behind.
+pub fn newest<T>(first: T, queue: &std::sync::mpsc::Receiver<T>) -> T {
+    queue.try_iter().last().unwrap_or(first)
+}
+
 /// What the keyboard hook reports. Never which character was typed: only what autocomplete needs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InputEvent {
@@ -108,4 +115,28 @@ pub trait TextInput: Send + Sync {
     /// Optional predicate checked before expensive UI Automation calls: when it returns `false` for an app id
     /// (e.g. a disabled app, IDE, or terminal), `focused_field` skips UIA immediately.
     fn set_app_filter(&self, _allowed: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_newest_request_is_left() {
+        let (tx, rx) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<u8>>();
+        let replies: Vec<_> = (0..3)
+            .map(|_| {
+                let (reply, answer) = std::sync::mpsc::channel();
+                tx.send(reply).unwrap();
+                answer
+            })
+            .collect();
+        let first = rx.recv().unwrap();
+        newest(first, &rx).send(7).unwrap();
+        // Those who asked earlier hear at once that nothing comes.
+        assert!(replies[0].recv().is_err());
+        assert!(replies[1].recv().is_err());
+        assert_eq!(replies[2].recv(), Ok(7));
+        assert_eq!(newest(1, &std::sync::mpsc::channel().1), 1);
+    }
 }

@@ -7,7 +7,8 @@
 //! ([`ConfidenceGate`]); otherwise only the token limit and the stops end a suggestion.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -22,6 +23,11 @@ use crate::i18n::{tr, trf};
 use crate::profile::profile_for_server_model;
 use crate::provider::{clean_base_url, AIProvider};
 use crate::{Result, TabwiseError};
+
+/// How long Ollama keeps the model in memory after a request (`keep_alive`).
+const KEEP_ALIVE_MINUTES: u64 = 10;
+/// How long loading a model may take: as long as Ollama itself gives it (`OLLAMA_LOAD_TIMEOUT`).
+const LOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The servers to ask, in order: the one chosen in Settings, or Ollama and then LM Studio.
 pub fn servers(settings: &AutocompleteSettings) -> Vec<AIProvider> {
@@ -57,12 +63,18 @@ pub struct LocalModel {
 
 /// Shared HTTP client for local Ollama/LM Studio calls: reuses TCP keep-alive connections and TLS state instead of
 /// initializing a new `reqwest::Client` on every model list or engine creation.
+///
+/// `localhost` is 127.0.0.1 first, then ::1. Windows gives ::1 first, where Ollama and LM Studio do not listen, and the
+/// client then waits 300 ms before it tries the other one: on every new connection, so after every key that cancelled a
+/// request.
 fn shared_client() -> reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(2))
             .tcp_nodelay(true)
             .pool_max_idle_per_host(2)
+            // Port 0: the port in the address is used.
+            .resolve_to_addrs("localhost", &[SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), SocketAddr::from((Ipv6Addr::LOCALHOST, 0))])
             .build()
             .unwrap_or_default()
     });
@@ -75,6 +87,14 @@ fn not_running(server: AIProvider) -> TabwiseError {
 
 fn bad_status(server: AIProvider, status: u16) -> TabwiseError {
     TabwiseError(trf("{name} gaf status {status}.", "{name} returned status {status}.", &[("name", &server.title()), ("status", &status)]))
+}
+
+/// What a server that refused a request says about it.
+async fn refused(server: AIProvider, response: reqwest::Response) -> TabwiseError {
+    let status = response.status().as_u16();
+    let object: Value = response.json().await.unwrap_or_default();
+    let message = object.pointer("/error/message").or_else(|| object.get("error")).and_then(Value::as_str).unwrap_or("");
+    TabwiseError(format!("{} {message}", bad_status(server, status)).trim().to_string())
 }
 
 /// The models on a local server; an error when it does not answer.
@@ -322,11 +342,15 @@ pub struct Engine {
     target: EngineTarget,
     client: reqwest::Client,
     templates: Mutex<HashMap<String, ChatTemplate>>,
+    /// When the model last answered: it was in memory then.
+    used: Mutex<Option<Instant>>,
+    /// Held while the model loads (see [`Self::load`]).
+    loading: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Engine {
     pub fn new(target: EngineTarget) -> Self {
-        Self { target, client: shared_client(), templates: Mutex::new(HashMap::new()) }
+        Self { target, client: shared_client(), templates: Mutex::new(HashMap::new()), used: Mutex::new(None), loading: Default::default() }
     }
 
     pub fn target(&self) -> &EngineTarget {
@@ -341,11 +365,15 @@ impl Engine {
         let template = match self.target.backend {
             Backend::Ollama => {
                 let url = format!("{}/api/show", self.target.base_url);
-                let shown: Value =
-                    match self.client.post(url).timeout(Duration::from_secs(10)).json(&json!({"model": self.target.model})).send().await {
-                        Ok(response) if response.status().is_success() => response.json().await.unwrap_or_default(),
-                        _ => Value::Null,
-                    };
+                let request = self.client.post(url).timeout(Duration::from_secs(10)).json(&json!({"model": self.target.model}));
+                let shown: Option<Value> = match request.send().await {
+                    Ok(response) if response.status().is_success() => response.json().await.ok(),
+                    Ok(response) if response.status().is_client_error() => Some(Value::Null),
+                    _ => None,
+                };
+                // No answer (a busy server): asked again next time, or a chat model would be written to as a base model
+                // for as long as the app runs.
+                let Some(shown) = shown else { return ChatTemplate::Document };
                 let text = shown.get("template").and_then(Value::as_str).unwrap_or("");
                 let detected = ChatTemplate::detect(text);
                 if is_chat_model(&self.target.model, detected != ChatTemplate::Document) {
@@ -367,6 +395,36 @@ impl Engine {
         template
     }
 
+    fn mark_used(&self) {
+        *self.used.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// The server may have taken the model out of memory since it last answered, or never loaded it.
+    pub fn is_cold(&self) -> bool {
+        let used = *self.used.lock().unwrap_or_else(|e| e.into_inner());
+        used.is_none_or(|at| at.elapsed() >= Duration::from_secs(KEEP_ALIVE_MINUTES * 60))
+    }
+
+    /// Makes sure the model is in memory before a request a key may cancel. Ollama stops loading when the request it loads
+    /// for goes away, so while someone types on, a model of a few seconds would start loading at every key and never get
+    /// there. This load runs on when the caller is dropped, and only one runs at a time.
+    pub async fn load(self: &Arc<Self>, prompt: &CompletionPrompt) -> Result<()> {
+        if !self.is_cold() {
+            return Ok(());
+        }
+        let Ok(guard) = self.loading.clone().try_lock_owned() else {
+            // Already loading: wait for that one.
+            drop(self.loading.lock().await);
+            return Ok(());
+        };
+        let (engine, prompt) = (self.clone(), prompt.clone());
+        let load = tokio::spawn(async move {
+            let _guard = guard;
+            engine.warm(&prompt).await
+        });
+        load.await.unwrap_or_else(|e| Err(TabwiseError(e.to_string())))
+    }
+
     /// Loads the model into memory and prefills its KV cache for `prompt`, so the first suggestion comes quickly.
     pub async fn warm(&self, prompt: &CompletionPrompt) -> Result<()> {
         let template = self.template().await;
@@ -380,7 +438,7 @@ impl Engine {
                     "prompt": raw_prompt,
                     "raw": true,
                     "stream": false,
-                    "keep_alive": "10m",
+                    "keep_alive": format!("{KEEP_ALIVE_MINUTES}m"),
                     "options": {
                         "num_predict": 1,
                         "num_ctx": self.target.num_ctx,
@@ -400,10 +458,11 @@ impl Engine {
                 }),
             ),
         };
-        let response = request.timeout(Duration::from_secs(60)).json(&body).send().await.map_err(|_| not_running(server))?;
+        let response = request.timeout(LOAD_TIMEOUT).json(&body).send().await.map_err(|_| not_running(server))?;
         if !response.status().is_success() {
-            return Err(bad_status(server, response.status().as_u16()));
+            return Err(refused(server, response).await);
         }
+        self.mark_used();
         Ok(())
     }
 
@@ -430,7 +489,7 @@ impl Engine {
                     "prompt": raw_prompt,
                     "raw": true,
                     "stream": true,
-                    "keep_alive": "10m",
+                    "keep_alive": format!("{KEEP_ALIVE_MINUTES}m"),
                     "logprobs": true,
                     "options": {
                         "num_predict": options.max_tokens,
@@ -456,11 +515,9 @@ impl Engine {
         };
         let response = request.timeout(Duration::from_secs(60)).json(&body).send().await.map_err(|_| not_running(server))?;
         if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let object: Value = response.json().await.unwrap_or_default();
-            let message = object.pointer("/error/message").or_else(|| object.get("error")).and_then(Value::as_str).unwrap_or("");
-            return Err(TabwiseError(format!("{} {message}", bad_status(server, status)).trim().to_string()));
+            return Err(refused(server, response).await);
         }
+        self.mark_used();
         let mut stream = Box::pin(lines(response.bytes_stream().map(|r| r.map_err(|e| TabwiseError(e.to_string())))));
         let mut token_buf: Vec<(String, f32)> = Vec::new();
         while let Some(line) = stream.next().await {
@@ -681,5 +738,110 @@ data: {\"choices\":[{\"text\":\" you\",\"logprobs\":null,\"finish_reason\":\"sto
         let lms_base = serve(vec![("/v1/completions", "{\"choices\":[{\"text\":\"\"}]}")]).await;
         let lms = Engine::new(EngineTarget::local(AIProvider::Lmstudio, "gemma-3-4b-pt", &lms_base));
         assert!(lms.warm(&prompt).await.is_ok());
+    }
+
+    /// A server on both loopback addresses with the same port, each answering with its own model.
+    async fn serve_tags(listener: tokio::net::TcpListener, model: &'static str) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = format!("{{\"models\":[{{\"name\":\"{model}\"}}]}}");
+            let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn localhost_is_ipv4_first() {
+        let v4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        // No IPv6 on this computer: nothing to choose.
+        let Ok(v6) = tokio::net::TcpListener::bind(("::1", port)).await else { return };
+        let v4 = tokio::spawn(serve_tags(v4, "four"));
+        tokio::spawn(serve_tags(v6, "six"));
+        let base = format!("http://localhost:{port}");
+        assert_eq!(list_local_models_at(AIProvider::Ollama, &base).await.unwrap()[0].name, "four");
+        // A server on ::1 only is still found.
+        v4.abort();
+        let _ = v4.await;
+        assert_eq!(list_local_models_at(AIProvider::Ollama, &base).await.unwrap()[0].name, "six");
+    }
+
+    /// An Ollama that takes `delay` to answer `/api/generate` and counts the requests, and those that were cancelled.
+    async fn slow_ollama(delay: Duration) -> (String, Arc<[std::sync::atomic::AtomicUsize; 2]>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let counts: Arc<[std::sync::atomic::AtomicUsize; 2]> = Default::default();
+        let shared = counts.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let counts = shared.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let generate = String::from_utf8_lossy(&buf[..n]).contains("/api/generate");
+                    if generate {
+                        counts[0].fetch_add(1, SeqCst);
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {}
+                            _ = async { while socket.read(&mut buf).await.is_ok_and(|n| n > 0) {} } => {
+                                counts[1].fetch_add(1, SeqCst);
+                                return;
+                            }
+                        }
+                    }
+                    let body = "{\"response\":\" ok\",\"done\":true}";
+                    let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), counts)
+    }
+
+    #[tokio::test]
+    async fn loading_survives_the_keys_typed_meanwhile() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (base, counts) = slow_ollama(Duration::from_millis(400)).await;
+        let engine = Arc::new(Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen3:4b", &base)));
+        let prompt = CompletionPrompt { context: String::new(), text: "I will".into() };
+        assert!(engine.is_cold());
+        // Keys typed while the model loads: each drops the request before it.
+        for _ in 0..4 {
+            assert!(tokio::time::timeout(Duration::from_millis(50), engine.load(&prompt)).await.is_err());
+        }
+        engine.load(&prompt).await.unwrap();
+        assert!(!engine.is_cold());
+        assert_eq!((counts[0].load(SeqCst), counts[1].load(SeqCst)), (1, 0), "one load, not cancelled");
+        // In memory: nothing is sent.
+        engine.load(&prompt).await.unwrap();
+        assert_eq!(counts[0].load(SeqCst), 1);
+        // Nothing listening: the reason, and still cold.
+        let missing = Arc::new(Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen3:4b", "http://127.0.0.1:9")));
+        assert!(missing.load(&prompt).await.is_err());
+        assert!(missing.is_cold());
+    }
+
+    #[tokio::test]
+    async fn asks_for_the_template_again_after_no_answer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            // Busy the first time, then the template; after that nobody answers.
+            for (status, body) in [("503 Busy", "{}"), ("200 OK", "{\"template\":\"<|im_start|>user\"}")] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut vec![0u8; 4096]).await;
+                let response = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let engine = Engine::new(EngineTarget::local(AIProvider::Ollama, "qwen2.5:3b-instruct", &base));
+        assert_eq!(engine.template().await, ChatTemplate::Document);
+        assert_eq!(engine.template().await, ChatTemplate::ChatMl { think: false });
+        assert_eq!(engine.template().await, ChatTemplate::ChatMl { think: false }, "remembered");
     }
 }

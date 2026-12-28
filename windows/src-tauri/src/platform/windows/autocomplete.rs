@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use autocomplete_core::autocomplete::prefs::{ChordKey, KeyChord};
 use autocomplete_core::i18n::{tr, trf};
-use autocomplete_core::platform::{FieldSkip, FocusedField, InputEvent, ScreenRect, TextInput};
+use autocomplete_core::platform::{newest, FieldSkip, FocusedField, InputEvent, ScreenRect, TextInput};
 use windows::core::{Interface, BOOL};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -416,6 +416,8 @@ impl UiaWorker {
             let mut names: BTreeMap<String, String> = BTreeMap::new();
             let mut pids: HashMap<u32, PidInfo> = HashMap::new();
             while let Ok(reply) = rx.recv() {
+                // An app slow to answer: only the read for the last key still counts.
+                let reply = newest(reply, &rx);
                 let result = match (&automation, &cache_req) {
                     (Some(auto), Some(req)) => read_field(auto, req, &mut names, &mut pids),
                     _ => Err(FieldSkip::NoField),

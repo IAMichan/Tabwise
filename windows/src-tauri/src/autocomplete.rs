@@ -20,7 +20,7 @@ use autocomplete_core::autocomplete::engine::{self, Engine, EngineOutput, Engine
 use autocomplete_core::autocomplete::learning::{self, CompletionPhrases, CompletionSamples, Sample};
 use autocomplete_core::autocomplete::prefs::{self, EscapeAction, KeyChord};
 use autocomplete_core::autocomplete::prompt::{field_key, CompletionContext, CompletionPrompt, PromptBuilder};
-use autocomplete_core::autocomplete::session::{ReadOutcome, Session};
+use autocomplete_core::autocomplete::session::{Memo, ReadOutcome, Session};
 use autocomplete_core::autocomplete::spelling;
 use autocomplete_core::autocomplete::stats::{self, CompletionStats, SeenApp, StatsSummary};
 use autocomplete_core::autocomplete::suggestion::{CompletionOptions, CompletionPolicy, CompletionSuggestion};
@@ -270,7 +270,17 @@ enum Msg {
     Input(InputEvent),
     Settings,
     FlushStats,
-    Read { generation: u64, field: Box<Result<FocusedField, FieldSkip>>, continuing: bool, attempt: u32 },
+    Read {
+        generation: u64,
+        field: Box<Result<FocusedField, FieldSkip>>,
+        continuing: bool,
+        attempt: u32,
+    },
+    /// The field right after the model's suggestion appeared (see `Controller::schedule_check`).
+    Check {
+        generation: u64,
+        field: Box<Result<FocusedField, FieldSkip>>,
+    },
     Answer(Box<Answer>),
 }
 
@@ -281,8 +291,10 @@ struct Answer {
     field: String,
     app: String,
     caret: ScreenRect,
-    max_words: usize,
-    output: Result<EngineOutput, String>,
+    prompt: CompletionPrompt,
+    options: CompletionOptions,
+    /// What the model said, and which one ("Ollama · qwen3:4b").
+    output: Result<(EngineOutput, String), String>,
 }
 
 impl Autocomplete {
@@ -436,24 +448,26 @@ impl Autocomplete {
 }
 
 /// Finds the server and model for the settings: the chosen server, or Ollama and LM Studio probed concurrently
-/// (preferring Ollama when both answer); the chosen model, or the most suitable one the server has.
+/// (preferring Ollama when both have a model, and then not waiting for LM Studio: Windows takes seconds to say that nothing
+/// listens on a port); the chosen model, or the most suitable one the server has.
 async fn resolve_engine(settings: &AutocompleteSettings) -> Result<Arc<Engine>, String> {
     let servers = engine::servers(settings);
-    let results: Vec<(autocomplete_core::provider::AIProvider, autocomplete_core::Result<Vec<engine::LocalModel>>)> = if servers.len() == 2
-    {
-        let (a, b) = (servers[0], servers[1]);
-        let (ra, rb) = tokio::join!(engine::list_local_models(settings, a), engine::list_local_models(settings, b));
-        vec![(a, ra), (b, rb)]
-    } else {
-        let mut out = Vec::with_capacity(servers.len());
-        for &server in &servers {
-            out.push((server, engine::list_local_models(settings, server).await));
-        }
-        out
-    };
+    // All asked at once, read in order; returning drops the ones still under way.
+    let mut lists = tokio::task::JoinSet::new();
+    let answers: Vec<_> = servers
+        .iter()
+        .map(|&server| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let settings = settings.clone();
+            lists.spawn(async move {
+                let _ = tx.send(engine::list_local_models(&settings, server).await);
+            });
+            (server, rx)
+        })
+        .collect();
     let mut empty = None;
-    for (server, result) in results {
-        let Ok(models) = result else { continue };
+    for (server, answer) in answers {
+        let Ok(Ok(models)) = answer.await else { continue };
         match engine::choose_model(settings, &models) {
             Some(model) => {
                 let target = EngineTarget::local(server, &model, &engine::base_url(settings, server));
@@ -610,6 +624,7 @@ struct Controller {
     running: bool,
     ghost_visible: bool,
     session: Session,
+    memo: Memo,
     generation: u64,
     work: Option<tauri::async_runtime::JoinHandle<()>>,
     caret: Option<ScreenRect>,
@@ -640,6 +655,7 @@ impl Controller {
             Msg::Read { generation, field, continuing, attempt } if generation == self.generation => {
                 self.on_read(*field, continuing, attempt)
             }
+            Msg::Check { generation, field } if generation == self.generation => self.on_check(*field),
             Msg::Answer(answer) if answer.generation == self.generation => self.on_answer(*answer),
             _ => {}
         }
@@ -648,6 +664,7 @@ impl Controller {
     fn apply_settings(&mut self) {
         self.settings = self.app.state::<AppState>().settings();
         self.context = None;
+        self.memo.forget();
         self.shared().apply_personalization(self.settings.autocomplete.learn);
         // Let the platform layer skip expensive UI Automation calls in disabled apps (IDEs, terminals, etc.).
         let ac_filter = self.settings.autocomplete.clone();
@@ -664,12 +681,18 @@ impl Controller {
                 Err(e) => log::warn!("Autocomplete does not start: {e}"),
             }
         } else if !wanted && self.running {
+            self.cancel_work();
             self.commit_sample();
             self.input.stop();
             self.running = false;
             self.dismiss();
             #[cfg(desktop)]
             destroy_ghost(&self.app);
+        } else if self.running && self.shared().is_paused() {
+            // What was written so far is kept; nothing is read until it goes on.
+            self.cancel_work();
+            self.commit_sample();
+            self.dismiss();
         }
         self.refresh_status();
     }
@@ -693,11 +716,12 @@ impl Controller {
         tauri::async_runtime::spawn(async move {
             let status = match engine_for(&app).await {
                 Ok(engine) => {
-                    // Warm the model into GPU/RAM once it is ready so the first keystroke does not wait seconds.
+                    // Load the model into GPU/RAM once it is ready so the first keystroke does not wait seconds. A model
+                    // that answered lately is left alone: another prompt would push the field's own out of its cache.
                     let warm_engine = engine.clone();
                     tauri::async_runtime::spawn(async move {
                         let prompt = CompletionPrompt { context: String::new(), text: "Hello ".into() };
-                        let _ = warm_engine.warm(&prompt).await;
+                        let _ = warm_engine.load(&prompt).await;
                     });
                     Status { state: "ready".into(), detail: String::new(), engine: engine.target().label() }
                 }
@@ -737,6 +761,8 @@ impl Controller {
             InputEvent::AcceptWord | InputEvent::AcceptAll => self.accept(event == InputEvent::AcceptAll),
             InputEvent::Escape => {
                 self.cancel_work();
+                // Sent away on purpose: not shown again from the memo either.
+                self.memo.forget();
                 // A learned phrase sent away before any of it was taken or typed counts less from now on.
                 if let Some(proposal) = self.session.proposal() {
                     if proposal.learned && proposal.anchor == proposal.initial_anchor {
@@ -771,8 +797,16 @@ impl Controller {
             | InputEvent::PickerReturn
             | InputEvent::PickerClick { .. } => {
                 self.cancel_work();
+                // The hook let go of the accept keys at this key, but a suggestion that arrived in between took them again:
+                // it belongs to the text from before the key, so Tab must not type it.
+                self.input.arm(false);
                 self.expected = None;
                 self.replaced = None;
+                // Paused: the field is not read at all.
+                if self.shared().is_paused() {
+                    self.dismiss();
+                    return;
+                }
                 let delay = Duration::from_millis(self.settings.autocomplete.delay_milliseconds.clamp(20, 1000));
                 self.schedule_read(delay, false, 0);
             }
@@ -933,6 +967,26 @@ impl Controller {
             let field = tauri::async_runtime::spawn_blocking(move || input.focused_field()).await.unwrap_or(Err(FieldSkip::NoField));
             let _ = tx.send(Msg::Read { generation, field: Box::new(field), continuing, attempt });
         }));
+    }
+
+    /// Reads the field once more when the model's suggestion is on screen. Clicks are only seen while there is a suggestion
+    /// (the mouse hook costs too much otherwise), so one made while the model wrote moved the cursor unnoticed.
+    fn schedule_check(&mut self) {
+        let generation = self.generation;
+        let input = self.input.clone();
+        let tx = self.tx.clone();
+        self.work = Some(tauri::async_runtime::spawn(async move {
+            let field = tauri::async_runtime::spawn_blocking(move || input.focused_field()).await.unwrap_or(Err(FieldSkip::NoField));
+            let _ = tx.send(Msg::Check { generation, field: Box::new(field) });
+        }));
+    }
+
+    /// The suggestion goes when the cursor is somewhere else by now. Nothing new is asked: that waits for a key, so an app
+    /// that keeps changing its text never keeps the model busy.
+    fn on_check(&mut self, field: Result<FocusedField, FieldSkip>) {
+        if !field.is_ok_and(|f| !f.has_selection && self.session.fits(&f.app_id, &f.before)) {
+            self.dismiss();
+        }
     }
 
     fn eligible(&mut self, field: &FocusedField) -> bool {
@@ -1139,18 +1193,38 @@ impl Controller {
                 return;
             }
         }
+        let mut context = self.context(&field, &key);
+        context.before = field.before.clone();
+        let prompt: CompletionPrompt = self.builder.build(&context);
+        // Asked before: the same answer, without the model.
+        if let Some(known) = self.memo.recall(&prompt, &options) {
+            if let Some(result) = known {
+                self.present_suggestion(
+                    &result.text,
+                    &field.before,
+                    &field.after,
+                    &key,
+                    &field.app_id,
+                    caret,
+                    options.max_words,
+                    result.truncated,
+                    result.unfinished,
+                    false,
+                );
+            }
+            return;
+        }
         let generation = self.generation;
         let app = self.app.clone();
         let tx = self.tx.clone();
-        let mut context = self.context(&field, &key);
-        context.before = field.before.clone();
-        let builder = self.builder;
         self.work = Some(tauri::async_runtime::spawn(async move {
             let output = match engine_for(&app).await {
-                Ok(engine) => {
-                    let prompt: CompletionPrompt = builder.build(&context);
-                    engine.complete(&prompt, &options).await.map_err(|e| e.to_string())
+                Ok(engine) => match engine.load(&prompt).await {
+                    Ok(()) => engine.complete(&prompt, &options).await,
+                    Err(e) => Err(e),
                 }
+                .map(|output| (output, engine.target().label()))
+                .map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             };
             let answer = Answer {
@@ -1160,7 +1234,8 @@ impl Controller {
                 field: key,
                 app: field.app_id,
                 caret,
-                max_words: options.max_words,
+                prompt,
+                options,
                 output,
             };
             let _ = tx.send(Msg::Answer(Box::new(answer)));
@@ -1208,28 +1283,35 @@ impl Controller {
     }
 
     fn on_answer(&mut self, answer: Answer) {
-        let output = match answer.output {
-            Ok(output) => output,
+        let (output, engine) = match answer.output {
+            Ok(answered) => answered,
             Err(reason) => {
                 // The server stopped or the model went: the status says so; nothing typed is logged.
                 self.shared().engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+                self.memo.forget();
                 self.shared().set_status(&self.app, Status { state: "noModel".into(), detail: reason, ..Default::default() });
                 return;
             }
         };
+        // Also after a time without a server: Settings no longer says there is no model.
+        self.shared().set_status(&self.app, Status { state: "ready".into(), detail: String::new(), engine });
+        self.memo.remember(answer.prompt, answer.options, output.result.clone());
         let Some(result) = output.result else { return };
-        self.present_suggestion(
+        let shown = self.present_suggestion(
             &result.text,
             &answer.before,
             &answer.after,
             &answer.field,
             &answer.app,
             answer.caret,
-            answer.max_words,
+            answer.options.max_words,
             result.truncated,
             result.unfinished,
             false,
         );
+        if shown {
+            self.schedule_check();
+        }
     }
 }
 
@@ -1260,6 +1342,7 @@ pub fn setup(app: &AppHandle, input: Arc<dyn TextInput>) {
         running: false,
         ghost_visible: false,
         session: Session::default(),
+        memo: Memo::default(),
         generation: 0,
         work: None,
         caret: None,
@@ -1379,5 +1462,44 @@ mod tests {
         assert!(chord_for(&s, "Tab", "notepad").is_some());
         assert!(chord_for(&s, "Alt+Right", "slack").is_some());
         assert!(chord_for(&s, "", "notepad").is_none());
+    }
+
+    /// A model server that answers `/api/tags` or `/v1/models` after `delay`.
+    async fn models(body: &'static str, delay: Duration) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 4096]).await;
+                tokio::time::sleep(delay).await;
+                let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn ollama_does_not_wait_for_lm_studio() {
+        let lm_studio = "{\"data\":[{\"id\":\"gemma-3-4b-it\"}]}";
+        let mut s = AutocompleteSettings {
+            ollama_url: models("{\"models\":[{\"name\":\"qwen3:4b\"}]}", Duration::ZERO).await,
+            lmstudio_url: models(lm_studio, Duration::from_secs(4)).await,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        assert_eq!(resolve_engine(&s).await.unwrap().target().label(), "Ollama · qwen3:4b");
+        assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
+        // Ollama has the preference also when it answers last, and LM Studio takes over when Ollama has no model.
+        s.ollama_url = models("{\"models\":[{\"name\":\"qwen3:4b\"}]}", Duration::from_millis(100)).await;
+        s.lmstudio_url = models(lm_studio, Duration::ZERO).await;
+        assert_eq!(resolve_engine(&s).await.unwrap().target().label(), "Ollama · qwen3:4b");
+        s.ollama_url = models("{\"models\":[]}", Duration::ZERO).await;
+        assert_eq!(resolve_engine(&s).await.unwrap().target().label(), "LM Studio · gemma-3-4b-it");
+        // Neither runs.
+        s.ollama_url = "http://127.0.0.1:9".into();
+        s.lmstudio_url = "http://127.0.0.1:9".into();
+        assert!(resolve_engine(&s).await.is_err());
     }
 }

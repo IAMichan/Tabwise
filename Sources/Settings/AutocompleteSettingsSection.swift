@@ -155,9 +155,8 @@ struct AutocompleteSettingsSection: View {
         guard store.prefs.enabled else { return (tr("autocomplete.offShort"), TabwiseTheme.textTertiary) }
         guard autocomplete.state == .ready else { return nil }
         let model = autocomplete.activeModel.map { " · \($0.title), \(sourceLabel($0))" } ?? ""
-        return autocomplete.isPausedEverywhere
-            ? (tr("autocomplete.paused") + model, TabwiseTheme.amber)
-            : (tr("autocomplete.hero.on") + model, TabwiseTheme.mint)
+        if let paused = autocomplete.pauseText { return (paused + model, TabwiseTheme.amber) }
+        return (tr("autocomplete.hero.on") + model, TabwiseTheme.mint)
     }
 
     /// The keys that take a suggestion, as keycaps.

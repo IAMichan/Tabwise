@@ -22,7 +22,7 @@ final class AutocompleteStore: ObservableObject {
     var offUntilSwitch: String?
 
     private let defaults = UserDefaults.standard
-    private static let prefsKey = "autocompletePreferences"
+    static let prefsKey = "autocompletePreferences"
     private static let recentEmojiKey = "autocompleteRecentEmoji"
 
     /// Emoji taken from the picker, last first (without skin tone), so the picker opens with them.
@@ -51,9 +51,29 @@ final class AutocompleteStore: ObservableObject {
 
     private init() {
         LegacyData.copySettings(into: defaults)
-        var prefs = defaults.data(forKey: Self.prefsKey).map(CompletionPreferences.decode) ?? CompletionPreferences()
+        prefs = Self.loadPrefs(from: defaults)
+        let key = Self.sealingKey()
+        var locked: Set<String> = []
+        var plain: Set<String> = []
+        stats = Self.load(CompletionStats.self, "stats.json", key: nil, locked: &locked, plain: &plain) ?? CompletionStats()
+        samples = Self.load(CompletionSamples.self, "samples.json", key: key, locked: &locked, plain: &plain) ?? CompletionSamples()
+        phraseRejections = Self.load([String: Int].self, "rejected-phrases.json", key: key, locked: &locked, plain: &plain) ?? [:]
+        self.key = key
+        self.locked = locked
+        // Written plain by an earlier version: sealed right away, not only at the next change.
+        if key != nil {
+            if plain.contains("samples.json") { save(samples, "samples.json") }
+            if plain.contains("rejected-phrases.json") { save(phraseRejections, "rejected-phrases.json") }
+        }
+    }
+
+    /// The stored settings, brought up to date with changed defaults. What changed is saved here: assigning `prefs` in `init`
+    /// does not call its `didSet`, and each change is made only once.
+    static func loadPrefs(from defaults: UserDefaults) -> CompletionPreferences {
+        let stored = defaults.data(forKey: prefsKey).map(CompletionPreferences.decode) ?? CompletionPreferences()
+        var prefs = stored
         // The settings of the first version (on/off, accept key, model file).
-        if defaults.object(forKey: Self.prefsKey) == nil {
+        if defaults.object(forKey: prefsKey) == nil {
             prefs.enabled = defaults.bool(forKey: "autocompleteEnabled")
             prefs.modelPath = defaults.string(forKey: "autocompleteModelPath") ?? ""
             if defaults.string(forKey: "autocompleteAcceptKey") == "optionTab" { prefs.acceptWord = .optionTab }
@@ -72,6 +92,12 @@ final class AutocompleteStore: ObservableObject {
             prefs.shorterOnBattery = true
             defaults.set(true, forKey: "autocompleteBatterySparingMigrated")
         }
+        // The change above was once not saved, only that it had been made: from the second launch on, autocomplete paused on
+        // battery again. Once more for everyone; turning it on in Settings › Autocomplete sticks from now on.
+        if !defaults.bool(forKey: "autocompleteBatteryPauseRepaired") {
+            prefs.pauseOnBattery = false
+            defaults.set(true, forKey: "autocompleteBatteryPauseRepaired")
+        }
         // 120 ms was the first default; 70 shows a suggestion sooner, and a stale one is stopped by the next key anyway.
         if !defaults.bool(forKey: "autocompleteDelayMigrated") {
             if prefs.delayMilliseconds == 120 { prefs.delayMilliseconds = 70 }
@@ -88,20 +114,8 @@ final class AutocompleteStore: ObservableObject {
             if prefs.delayMilliseconds == 40 { prefs.delayMilliseconds = 0 }
             defaults.set(true, forKey: "autocompleteDelayMigrated0")
         }
-        self.prefs = prefs
-        let key = Self.sealingKey()
-        var locked: Set<String> = []
-        var plain: Set<String> = []
-        stats = Self.load(CompletionStats.self, "stats.json", key: nil, locked: &locked, plain: &plain) ?? CompletionStats()
-        samples = Self.load(CompletionSamples.self, "samples.json", key: key, locked: &locked, plain: &plain) ?? CompletionSamples()
-        phraseRejections = Self.load([String: Int].self, "rejected-phrases.json", key: key, locked: &locked, plain: &plain) ?? [:]
-        self.key = key
-        self.locked = locked
-        // Written plain by an earlier version: sealed right away, not only at the next change.
-        if key != nil {
-            if plain.contains("samples.json") { save(samples, "samples.json") }
-            if plain.contains("rejected-phrases.json") { save(phraseRejections, "rejected-phrases.json") }
-        }
+        if prefs != stored { defaults.set(prefs.encoded(), forKey: prefsKey) }
+        return prefs
     }
 
     /// The key from the Keychain vault. A new one is made only when no sealed file exists yet: when the vault could not be

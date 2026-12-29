@@ -551,6 +551,12 @@ final class AutocompleteController: ObservableObject {
 
     var isPausedEverywhere: Bool { store.isPaused(app: nil) }
 
+    /// Why no suggestions come anywhere right now although autocomplete is on, for the menu and Settings; nil when they do.
+    var pauseText: String? {
+        if isPausedEverywhere { return tr("autocomplete.paused") }
+        return power.paused ? tr("autocomplete.pausedOnBattery") : nil
+    }
+
     /// Turned on but not working: no access, no model, or the model failed. Shown in the notch and as a badge in Settings.
     var needsAttention: Bool {
         guard prefs.enabled else { return false }

@@ -116,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .noModel: return tr("autocomplete.noModel")
         case .failed: return tr("autocomplete.failed")
         case .loading: return tr("autocomplete.loading")
-        case .ready: return autocomplete.isPausedEverywhere ? tr("autocomplete.paused") : tr("autocomplete.ready")
+        case .ready: return autocomplete.pauseText ?? tr("autocomplete.ready")
         }
     }
 

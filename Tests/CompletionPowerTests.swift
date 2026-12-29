@@ -55,6 +55,30 @@ final class CompletionPowerTests: XCTestCase {
         XCTAssertEqual(CompletionPower.plan(prefs: prefs, signals: EnergySignals()), .full, "plugged in, none of it applies")
     }
 
+    @MainActor
+    func testTurningOffThePauseOnBatteryIsStillThereAtTheNextLaunch() throws {
+        // Without any mark (before the change), and with the mark of the change but not the change itself (it was not saved).
+        for marks in [[], ["autocompleteBatteryPauseMigrated", "autocompleteBatterySparingMigrated"]] {
+            let suite = "tabwise-prefs-tests-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var old = CompletionPreferences()
+            old.pauseOnBattery = true
+            old.maxWords = 5
+            defaults.set(old.encoded(), forKey: AutocompleteStore.prefsKey)
+            for mark in marks { defaults.set(true, forKey: mark) }
+
+            XCTAssertFalse(AutocompleteStore.loadPrefs(from: defaults).pauseOnBattery)
+            let second = AutocompleteStore.loadPrefs(from: defaults)
+            XCTAssertFalse(second.pauseOnBattery, "saved, not only made for one launch")
+            XCTAssertEqual(second.maxWords, 5)
+
+            // Chosen by the user afterwards: it stays.
+            defaults.set(old.encoded(), forKey: AutocompleteStore.prefsKey)
+            XCTAssertTrue(AutocompleteStore.loadPrefs(from: defaults).pauseOnBattery)
+        }
+    }
+
     func testAHotMacRunsFewerModelsWhateverThePower() {
         var prefs = CompletionPreferences()
         prefs.fewerRunsOnBattery = false
